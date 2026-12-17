@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>关于我 - BEN</title>
+    <link rel="icon" href="./icon/favicon.ico">
+    <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+    <header class="header-nav">
+        <div class="logo-box">
+            <img src="./img/logo.png" alt="博客Logo" class="site-logo">
+            <h2>BEN | 电子信息专业学习博客</h2>
+        </div>
+        <nav class="nav-bar">
+            <a href="/">首页</a>
+            <a href="/blog/about.html" class="active">关于我</a>
+            <a href="/blog/article.html">技术文章</a>
+        </nav>
+    </header>
+
+    <main class="main-container about-wrap">
+        <div class="about-head">
+            <img src="./img/avatar.gif" alt="个人头像" class="avatar">
+            <div class="about-title">
+                <h1>你好，我是BEN</h1>
+                <p>电子专业 · 大二在读学生</p>
+            </div>
+        </div>
+
+        <section class="info-block">
+            <h3>个人基础信息</h3>
+            <ul class="info-list">
+                <li>姓名：BEN</li>
+                <li>院校：电子专科院校</li>
+                <li>年级：大二</li>
+                <li>主攻方向：C语言底层开发、Linux网络编程、嵌入式基础</li>
+            </ul>
+        </section>
+
+        <section class="info-block">
+            <h3>学习路线 & 掌握技术</h3>
+            <div class="skill-group">
+                <div class="skill-item">
+                    <h4>编程语言</h4>
+                    <p>C语言（主力）、基础Shell脚本</p>
+                </div>
+                <div class="skill-item">
+                    <h4>Linux系统</h4>
+                    <p>进程管理、信号、文件IO、Epoll IO多路复用</p>
+                </div>
+                <div class="skill-item">
+                    <h4>网络开发</h4>
+                    <p>Socket、TCP、HTTP1.1报文解析、高并发Web服务</p>
+                </div>
+                <div class="skill-item">
+                    <h4>数据结构</h4>
+                    <p>单向链表、二叉搜索树、文件读写索引</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="info-block">
+            <h3>本博客项目说明</h3>
+            <p>当前博客依托从零手写的Linux C Web服务器运行，全程无第三方网络库，纯系统调用实现：</p>
+            <ul>
+                <li>Master主进程 + Multi-Worker多进程模型，解决惊群</li>
+                <li>Epoll ET边缘触发，完整半包/粘包处理逻辑</li>
+                <li>HTTP长短连接 Keep-Alive 空闲超时自动断开</li>
+                <li>分离访问日志/系统分级日志，支持按大小自动滚动分割</li>
+                <li>MIME自动识别多类型静态资源，路径穿越403防护</li>
+            </p>
+        </section>
+
+        <section class="info-block">
+            <h3>学习目标</h3>
+            <p>现阶段夯实Linux网络底层，后续学习嵌入式开发、RTOS实时系统、Socket高级IO模型，持续记录每一次实验开发踩坑过程。</p>
+        </section>
+    </main>
+
+    <footer class="page-footer">
+        <p>©2026 BEN 电子专业学生博客 | 基于纯C Linux HTTP服务搭建</p>
+    </footer>
+    <script src="./js/main.js"></script>
+</body>
+</html>

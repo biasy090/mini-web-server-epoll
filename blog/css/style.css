@@ -1,0 +1,159 @@
+*{
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: "Microsoft YaHei", system-ui, sans-serif;
+}
+body{
+    background-color: #f5f7fa;
+    color: #222;
+    line-height: 1.7;
+}
+a{
+    text-decoration: none;
+    color: #2066c0;
+}
+a.active{
+    color: #004099;
+    font-weight: bold;
+    border-bottom: 2px solid #004099;
+}
+ul{
+    list-style: none;
+}
+/* 导航栏 */
+.header-nav{
+    background: #0f3460;
+    color: #fff;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 14px 40px;
+}
+.log-box{
+    display: flex;
+    align-items: center;
+    gap:12px;
+}
+.site-logo{
+    width:42px;
+    height:42px;
+}
+.nav-bar a{
+    color:#e8f0fe;
+    margin: 0 12px;
+    padding: 4px 0;
+}
+.nav-bar a:hover{
+    color:#fff;
+}
+/* 横幅 */
+.banner{
+    width:100%;
+    position: relative;
+}
+.banner-img{
+    width:100%;
+    height:220px;
+    object-fit: cover;
+    opacity: 0.85;
+}
+.banner-text{
+    position: absolute;
+    left: 60px;
+    top: 70px;
+    color:#fff;
+}
+.banner-text h1{
+    font-size: 32px;
+    margin-bottom: 8px;
+}
+/* 主容器 */
+.main-container{
+    max-width: 1200px;
+    margin: 36px auto;
+    padding: 0 30px;
+}
+.intro-card, .info-block, .article-card{
+    background: #fff;
+    padding: 24px 28px;
+    border-radius: 10px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.06);
+    margin-bottom: 26px;
+}
+h3{
+    color:#0f3460;
+    margin-bottom:12px;
+    font-size: 20px;
+    border-left:4px solid #0f3460;
+    padding-left:10px;
+}
+/* 首页文章列表 */
+.article-list li{
+    padding:12px 0;
+    border-bottom: 1px solid #eee;
+}
+.tag{
+    display: inline-block;
+    background:#dceaff;
+    color:#0f3460;
+    padding:2px 8px;
+    border-radius:4px;
+    font-size:13px;
+    margin:6px 0;
+}
+/* 关于页面 */
+.about-wrap .about-head{
+    display:flex;
+    align-items:center;
+    gap:24px;
+    margin-bottom:30px;
+}
+.avatar{
+    width:110px;
+    height:110px;
+    border-radius:50%;
+    object-fit: cover;
+}
+.info-list li{
+    padding:6px 0;
+    font-size:15px;
+}
+.skill-group{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap:16px;
+    margin-top:10px;
+}
+.skill-item{
+    background:#f0f6ff;
+    padding:14px;
+    border-radius:8px;
+}
+.skill-item h4{
+    color:#0f3460;
+    margin-bottom:6px;
+}
+/* 文章页卡片 */
+.page-title{
+    text-align:center;
+    color:#0f3460;
+    margin-bottom:30px;
+}
+.article-meta{
+    margin:8px 0;
+    font-size:14px;
+    color:#666;
+}
+.article-desc{
+    color:#333;
+}
+/* 页脚 */
+.page-footer{
+    text-align:center;
+    padding:24px;
+    margin-top:60px;
+    background:#0f3460;
+    color:#cce0ff;
+    font-size:14px;
+}

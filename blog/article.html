@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>技术文章 - BEN</title>
+    <link rel="icon" href="./icon/favicon.ico">
+    <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+    <header class="header-nav">
+        <div class="logo-box">
+            <img src="./img/logo.png" alt="博客Logo" class="site-logo">
+            <h2>BEN | 电子信息专业学习博客</h2>
+        </div>
+        <nav class="nav-bar">
+            <a href="/">首页</a>
+            <a href="/blog/about.html">关于我</a>
+            <a href="/blog/article.html" class="active">技术文章</a>
+        </nav>
+    </header>
+
+    <main class="main-container">
+        <h2 class="page-title">网络服务开发系列笔记</h2>
+        <div class="article-card-wrap">
+            <!-- 文章1 -->
+            <div class="article-card">
+                <h3>Day12 静态博客与分级日志完整改造</h3>
+                <div class="article-meta">
+                    <span>分类：Linux Web</span>
+                    <span>实验任务12</span>
+                </div>
+                <p class="article-desc">彻底移除旧www静态目录，统一使用blog多级资源目录，内置MIME映射自动识别html/css/png/jpg/gif/ico；实现系统日志DEBUG/INFO/WARN/ERROR四级过滤、访问日志与系统日志物理分离，文件到达阈值自动重命名归档切割，增加路径../穿越拦截，标准化400/403/404/500错误页面。</p>
+            </div>
+
+            <!-- 文章2 -->
+            <div class="article-card">
+                <h3>Epoll ET边缘触发半包处理逻辑</h3>
+                <div class="article-meta">
+                    <span>分类：网络IO</span>
+                    <span>实验Day11</span>
+                </div>
+                <p class="article-desc">ET模式仅缓冲区有新数据时触发一次，必须循环read直到返回EAGAIN，否则会丢失半包请求；实现长连接last_active时间数组，epoll_wait定时轮询，超过配置的http_keep_alive_timeout自动关闭空闲客户端fd，兼容HTTP1.1持久连接。</p>
+            </div>
+
+            <!-- 文章3 -->
+            <div class="article-card">
+                <h3>Master多进程Worker调度模型</h3>
+                <div class="article-meta">
+                    <span>分类：进程编程</span>
+                    <span>实验Day10</span>
+                </div>
+                <p class="article-desc">主进程加载配置、用户数据、创建监听socket，根据配置fork指定数量Worker子进程；listen fd添加EPOLLEXCLUSIVE标志避免多进程惊群；收到SIGINT/SIGTERM信号主进程向所有Worker发送终止信号，等待进程安全退出后统一释放全部资源。</p>
+            </div>
+
+            <!-- 文章4 -->
+            <div class="article-card">
+                <h3>CSV用户链表 + BST二叉索引优化查询</h3>
+                <div class="article-meta">
+                    <span>分类：数据结构</span>
+                    <span>实验Day9</span>
+                </div>
+                <p class="article-desc">使用单向链表存储csv读取的用户信息，再将链表数据乱序插入二叉搜索树；提供/user/{用户名}路由接口，通过二叉树快速查找用户信息，对比线性遍历链表大幅缩短查询步数，接口返回用户名、密码、手机号文本响应。</p>
+            </div>
+
+            <!-- 文章5 -->
+            <div class="article-card">
+                <h3>简易HTTP报文解析实现</h3>
+                <div class="article-meta">
+                    <span>分类：HTTP协议</span>
+                    <span>基础实验</span>
+                </div>
+                <p class="article-desc">手动解析请求行、请求头、请求体，提取Method、URI、版本、Connection字段，判断是否开启长连接；非法换行、畸形报文直接返回400 Bad Request，拆分路由分发函数区分静态资源、用户接口、测试页面。</p>
+            </div>
+        </div>
+    </main>
+
+    <footer class="page-footer">
+        <p>©2026 BEN 电子专业学生博客 | 基于纯C Linux HTTP服务搭建</p>
+    </footer>
+    <script src="./js/main.js"></script>
+</body>
+</html>

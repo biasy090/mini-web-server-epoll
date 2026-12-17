@@ -1,0 +1,48 @@
+{
+  "server_name": "mini_web_server",
+  "host": "0.0.0.0",
+  "port": 8080,
+  "log": "logs/system.log",
+  "max_clients": 1024,
+  "worker_processes": 4,
+  "worker_shutdown_timeout_ms": 3000,
+  "max_request_bytes": 2048,
+  "http_keep_alive_timeout": 8,
+  "blog_root": "blog/",
+  "access_log_path": "logs/access.log",
+  "system_log_path": "logs/system.log",
+  "log_level": "INFO",
+  "log_max_size": 1048576,
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/",
+      "handler": "static_index",
+      "role": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/hello",
+      "handler": "hello",
+      "role": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/search",
+      "handler": "search",
+      "role": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/users/:username",
+      "handler": "user_find",
+      "role": "user"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chinese_user/search",
+      "handler": "null",
+      "role": "public"
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BEN 的电子专业个人博客</title>
+    <link rel="icon" href="./icon/favicon.ico">
+    <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+    <!-- 导航栏 -->
+    <header class="header-nav">
+        <div class="logo-box">
+            <img src="./img/logo.png" alt="博客Logo" class="site-logo">
+            <h2>BEN | 电子信息专业学习博客</h2>
+        </div>
+        <nav class="nav-bar">
+            <a href="/" class="active">首页</a>
+            <a href="/blog/about.html">关于我</a>
+            <a href="/blog/article.html">技术文章</a>
+        </nav>
+    </header>
+
+    <!-- 横幅介绍区 -->
+    <section class="banner">
+        <img src="./img/banner.jpg" alt="电子技术横幅" class="banner-img">
+        <div class="banner-text">
+            <h1>欢迎来到我的技术博客</h1>
+            <p>大二电子专业学生 · 深耕C语言 / Linux / 网络编程 / 嵌入式</p>
+        </div>
+    </section>
+
+    <!-- 内容分区 -->
+    <main class="main-container">
+        <section class="intro-card">
+            <h3>博客简介</h3>
+            <p>大家好，我是BEN，一名在读电子专业大二学生。平时主攻底层C开发、Epoll高并发网络服务器、Linux系统编程、嵌入式基础。本博客用来记录课堂实验、课后项目踩坑笔记、HTTP服务器开发全过程（本次Mini Web Server 实验记录）。</p>
+            <p>会持续更新：网络IO模型、多进程调度、HTTP报文解析、日志系统、静态站点部署相关学习内容。</p>
+        </section>
+
+        <section class="article-preview">
+            <h3>最新技术笔记</h3>
+            <ul class="article-list">
+                <li>
+                    <h4>Day12 分层日志系统与MIME静态站点改造</h4>
+                    <span class="tag">C / Linux / HTTP</span>
+                    <p>移除旧www目录，实现blog多级静态资源、分级日志切割、403/404标准化错误页面，兼容Keep-Alive长连接。</p>
+                </li>
+                <li>
+                    <h4>Epoll ET模式半包处理与多进程惊群优化</h4>
+                    <span class="tag">网络编程</span>
+                    <p>EPOLLEXCLUSIVE 多进程分发、边缘触发循环读取缓冲区、长连接空闲超时回收实现思路。</p>
+                </li>
+                <li>
+                    <h4>CSV用户链表 + 二叉索引树查找实现</h4>
+                    <span class="tag">数据结构</span>
+                    <p>线性链表存储用户，二叉搜索树优化查询速度，适配 /user/{name} 路由查询接口。</p>
+            </ul>
+        </section>
+    </main>
+
+    <!-- 页脚 -->
+    <footer class="page-footer">
+        <p>©2026 BEN 电子专业学生博客 | 基于纯C Linux HTTP服务搭建</p>
+    </footer>
+
+    <script src="./js/main.js"></script>
+</body>
+</html>

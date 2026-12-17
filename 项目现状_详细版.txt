@@ -1,0 +1,1273 @@
+================================================================================
+                mini_web_server_httpv5  项目现状 · 详细版
+================================================================================
+生成时间 ：2026-11-23
+分析对象 ：C:\Users\Lenovo\Desktop\实训\副本\ob_copy\mini_web_server_httpv5
+原始环境 ：Ubuntu 22.04 / gcc / gdb / make / valgrind（Linux 专有，Windows 不能直接编译）
+分析依据 ：src/*.c（12 个，2080 行）、include/*.h（11 个，317 行）、conf/*、
+           Makefile、tests/*.sh（13 个）、data/*.csv、logs/*、doc/keep_alive_test.log
+配套文档 ：项目现状_极简版.txt（速读版）
+
+阅读约定
+  - 文中 "文件:行号" 均指当前工作区代码，可直接跳转。
+  - 【结论】= 静态阅读可确定；【待复核】= 需在 Linux 上实跑确认。
+  - 缺陷编号 D01~D30，与第 8 章清单一一对应。
+
+================================================================================
+第 0 章  目录与规模
+================================================================================
+
+0.1 目录树（去掉 .o 与图片）
+  mini_web_server_httpv5/
+  ├── Makefile                  76 行，通配编译 src/*.c，含 13 个 test 伪目标
+  ├── mini_web_server           已编译 ELF（135KB，Linux 产物，勿在 Windows 运行）
+  ├── conf/
+  │   ├── server.conf           ★ 实际生效的配置（key=value + route_N_* 平铺）
+  │   └── server.json           备用配置（当前解析有 bug，见 D08）
+  ├── data/
+  │   ├── users.csv             3.56MB，99,992 条普通用户
+  │   └── chinese_users.csv     3.40MB，100,000 条中文用户
+  ├── include/                  11 个头文件（见 0.2）
+  ├── src/                      12 个 .c + 12 个 .o（.o 不应入库）
+  ├── blog/                     静态站点：index/about/article/search.html、
+  │                             css/style.css、js/main.js、img/{logo,banner,avatar}、icon/
+  ├── tests/                    13 个 shell 脚本（多数为"打印预期结果"的假测试）
+  ├── logs/                     access.log(176KB)、access.log_1.log(33KB)、system.log
+  ├── tmp_trace/                调试抓包残留（03~07 号请求/响应/状态码）
+  ├── docs/                     debug-log.txt、docs_day7.txt（Day07 手工测试记录）
+  └── doc/keep_alive_test.log   ab 长/短连接压测原始数据（第 7 章引用）
+
+0.2 代码规模（Get-Content 统计，含注释与空行）
+  src/config.c            526      include/config.h          54
+  src/request_handler.c   274      include/http_parser.h     62
+  src/chinese_users.c     228      include/chinese_users.h   35
+  src/http_parser.c       212      include/log.h             32
+  src/http_response.c     186      include/master.h          29
+  src/master.c            139      include/http_response.h   25
+  src/epoll_server.c      136      include/user_service.h    23
+  src/log.c               129      include/user_store.h      21
+  src/user_store.c         98      include/user_index.h      18
+  src/user_index.c         85      include/epoll_server.h     9
+  src/user_service.c       41      include/request_handler.h  9
+  src/main.c               26
+  ------------------------------------------------------------------
+  合计：.c 2080 行 + .h 317 行 = 2397 行（不含数据与前端）
+
+0.3 构建与运行
+  编译：make            （gcc -Wall -g -I./include -Wno-format-truncation，链接 -lpthread）
+  清理：make clean      （删 .o、可执行、logs/*.log、tests/*.txt）
+  运行：./mini_web_server conf/server.conf      ← 必须在本项目根目录执行
+  测试：make test01 ... test13b / make debug    （会调用 tests/*.sh）
+  依赖：Linux 内核（epoll、fork、SO_REUSEPORT）、glibc、pthread；无第三方库。
+
+  【重要】代码中所有路径都是相对当前工作目录的硬编码或配置相对路径：
+  conf/server.conf、data/users.csv、data/chinese_users.csv、logs/、./blog。
+  换目录启动会静默降级（CSV 加载失败不阻断启动，见 D05 相关）。
+
+================================================================================
+第 1 章  项目定位与演进
+================================================================================
+
+1.1 是什么
+  一个用于理解"HTTP 服务器内部如何工作"的教学型手写服务端：
+  自己实现 TCP 监听、HTTP 报文解析、路由表、鉴权、静态文件、日志、用户数据层，
+  用 fork 预派生 + epoll 边缘触发支撑并发，用链表/BST 演示数据结构选型。
+
+1.2 不是什么（明确边界，避免误判"缺功能=bug"）
+  - 不是通用 Web 服务器（无 CGI/FastCGI/反向代理/虚拟主机/HTTP2/TLS）
+  - 无数据库与持久化写路径（CSV 只读加载，save_to_csv 无调用方）
+  - 无完整 HTTP/1.1（无 chunked、无 Range、无 100-continue、无 HEAD 语义）
+  - 无认证会话体系（仅 Basic Auth，无 Token/Session/CSRF）
+  - 无连接数限制、无限流、无优雅停机（仅 usleep 3s）
+
+1.3 迭代轨迹（从 tests/ 与文档反推，共 13 个 Day）
+  Day01~02  配置文件解析、日志模块（conf/server.log、log_level、滚动）
+  Day03     HTTP 报文解析（请求行/头/体、400 处理）
+  Day05~06  普通用户 CSV + 链表 + 增删查
+  Day07     fork 多进程模型 + 信号处理 + 僵尸回收（手工测试文档 docs_day7.txt）
+  Day10     引入 epoll + master/worker 重构，40 并发压测
+  Day11     Keep-Alive 长连接 + ab 性能对比（短 33.8k → 长 50.1k req/s）
+  Day12     静态博客站 blog/、MIME、路径穿越 403、日志分级分离
+  Day13     路由表 + Basic Auth + 动态路由 /users/:username + Content-Length 校验
+            + 中文用户链表（读写锁）+ 服务层 user_service + 搜索接口
+
+  【结论】代码里大量 "P0 新增 / 风险N / Day13 新增" 注释，说明这是分阶段重构的
+  产物：最后一轮把"用户数据"整体抽到 user_service 门面后面，但路由分发的
+  历史兜底逻辑没有同步清理，直接造成 D01。
+
+================================================================================
+第 2 章  总体架构
+================================================================================
+
+2.1 分层视图（箭头=调用/依赖方向）
+
+  ┌──────────────────────────── main.c（编排） ────────────────────────────┐
+  │                                                                        │
+  │   ┌──────────────┐    fork     ┌────────────────────────────────────┐  │
+  │   │ master.c     │────────────▶│ epoll_server.c（每 worker 一个）    │  │
+  │   │ 进程/信号/监听│             │  accept / read / write / 超时回收  │  │
+  │   └──────┬───────┘             └───────────────┬────────────────────┘  │
+  │          │ 初始化                              │ route_dispatch         │
+  │          ▼                                     ▼                        │
+  │   ┌──────────────┐                    ┌──────────────────────────┐      │
+  │   │ config.c     │──server_config_t──▶│ request_handler.c        │      │
+  │   │ .conf/.json  │                    │ 路由匹配/鉴权/handler    │      │
+  │   └──────────────┘                    └───────┬────────┬─────────┘      │
+  │                                               │        │                │
+  │                                     ┌─────────▼──┐  ┌──▼─────────────┐  │
+  │                                     │ http_parser│  │ http_response  │  │
+  │                                     │ 请求+鉴权  │  │ 响应+静态+MIME │  │
+  │                                     └────────────┘  └────────────────┘  │
+  │                                               │                        │
+  │                                     ┌─────────▼──────────┐             │
+  │                                     │ user_service.c     │（门面）     │
+  │                                     └──┬──────────┬──────┘             │
+  │                          ┌─────────────▼──┐   ┌───▼──────────────┐     │
+  │                          │ user_index.c   │   │ chinese_users.c  │     │
+  │                          │ BST（读优化）  │   │ 链表+rwlock      │     │
+  │                          └────────┬───────┘   └──────────────────┘     │
+  │                                   ▼                                    │
+  │                          ┌────────────────┐        log.c（横切）       │
+  │                          │ user_store.c   │        双日志+滚动          │
+  │                          │ 普通用户链表   │                            │
+  │                          └────────────────┘                            │
+  └────────────────────────────────────────────────────────────────────────┘
+
+2.2 依赖矩阵（谁 include 谁）
+  main.c            → master.h
+  master.c          → master.h, epoll_server.h, log.h, user_store.h, user_index.h,
+                      chinese_users.h
+  epoll_server.c    → epoll_server.h, request_handler.h, log.h, config.h
+  request_handler.c → request_handler.h, http_parser.h, log.h
+  http_parser.c     → http_parser.h
+  http_response.c   → http_response.h
+  config.c          → config.h
+  log.c             → log.h
+  user_service.c    → user_service.h（内含 user_store/user_index/chinese_users）
+  user_index.c      → user_index.h → user_store.h
+  chinese_users.c   → chinese_users.h
+
+  特点：单向依赖、无环；业务层不直接碰链表/BST，只经 user_service_t 指针，
+  这是最后一轮重构最成功的部分。
+
+2.3 进程/线程模型
+  - master 进程：唯一，持有 listen_fd、全量数据、worker pid 数组；不处理请求。
+  - worker 进程：worker_processes=2（server.conf），各自 epoll 实例，
+    各自持有 fork 后的数据副本（写时复制，实际只读共享物理页）。
+  - 线程：每个进程单线程。pthread 只用在一个地方——中文用户链表的 rwlock，
+    当前没有任何多线程，锁是"为未来预留"，也带来极小的无谓开销。
+  - 监听竞争：listen_fd 在 master 创建，子进程继承；worker 用
+    EPOLLIN|EPOLLEXCLUSIVE + SO_REUSEPORT 双重降低惊群。
+
+2.4 关键设计决策与代价
+  决策                          收益                        代价
+  ----------------------------  --------------------------  ---------------------
+  多进程 prefork 而非多线程     无锁、隔离、崩溃不扩散      内存 ×N、数据不共享、
+                                                            无法热更新、无 worker 拉起
+  epoll ET + 非阻塞             高吞吐、少唤醒              必须循环读到 EAGAIN、
+                                                            状态机缺失就丢包（D12）
+  单线程事件循环                简单、无竞态                一个慢客户端阻塞全 worker
+  固定 4KB 响应缓冲区           零分配、简单                大文件必炸（D02）
+  全量 CSV 载入内存             查询快、无依赖              启动慢、内存 ~23MB/进程
+  BST 索引                      比链表快                   随机建树不保证平衡（D23）
+  user_service 门面             解耦、可替换存储            多余一层指针跳转
+
+================================================================================
+第 3 章  数据结构词典
+================================================================================
+
+3.1 结构体总表（15 个）
+  #  类型                     定义位置              关键字段                         用途/生命周期
+  -- -----------------------  --------------------  -------------------------------  ----------------------------
+  1  route_rule_t             config.h:26           method/raw_path/is_dynamic/     单条路由；配置期生成，全程只读
+                                                     param_name/handler/role
+  2  route_table_t            config.h:36           rules[128]/rule_cnt            路由集合；cfg 内嵌
+  3  server_config_t          config.h:42           端口/进程数/超时/路径/route_tab 全局配置；启动加载一次，只读
+  4  Header                    http_parser.h:11      key[64]/value[256]              单条请求头；栈上
+  5  HttpRequest               http_parser.h:15      method/uri/version/headers[64]/ 单次请求；worker 栈上 ~25KB
+                                                     body[4096]/body_len/keep_alive/
+                                                     content_length
+  6  HttpResponsePackage       http_response.h:17    http_status/resp_buf[4096]/     单次响应；worker 栈上 4KB
+                                                     buf_len/keep_alive
+  7  log_ctx_t                 log.h:13              fd/path[256]/max_size           单套日志；两个全局实例
+  8  user_t                    user_store.h:3        username[32]/password[32]/      普通用户节点；进程生命周期
+                                                     phone[16]/next
+  9  user_list_t               user_store.h:9        head/count                      普通用户容器；MasterCtx 内嵌
+  10 user_index_node_t         user_index.h:4        user*/left/right                BST 节点；与链表同生命周期
+  11 user_index_t              user_index.h:9        root/size                       BST 容器；MasterCtx 内嵌
+  12 chinese_user_t            chinese_users.h:11    username[64]/password[32]/      中文用户节点
+                                                     phone[16]/next
+  13 chinese_user_list_t       chinese_users.h:19    head/count/rwlock               中文用户容器（含锁）
+  14 user_service_t            user_service.h:8      user_list*/user_index*/         业务门面；MasterCtx 内嵌
+                                                     chinese_user_list*
+  15 MasterCtx                 master.h:13           listen_fd/cfg/三类容器/         主进程总上下文；main 栈上
+                                                     user_svc/worker_pids/worker_cnt/
+                                                     stop_flag
+
+  字节规模（LP64 估算）
+    user_t 88B × 99,992   ≈ 8.8MB      user_index_node_t 24B × 99,992 ≈ 2.4MB
+    chinese_user_t 120B × 100,000 ≈ 12.0MB
+    单进程用户数据 ≈ 23MB；2 个 worker 通过 COW 共享物理页，实际增量很小。
+    HttpRequest ≈ 32+256+16+64×320+4096+20 ≈ 25.2KB（栈）；HttpResponsePackage 4.1KB（栈）。
+
+3.2 全局变量总表（7 个，全部是"隐式耦合"）
+  变量                位置                类型/初值            风险
+  ------------------  ------------------  -------------------  --------------------------------
+  g_access_log        log.c:12            log_ctx_t{-1,...}    多进程共享 fd；无锁写；轮转竞态(D18)
+  g_system_log        log.c:13            log_ctx_t{-1,...}    同上
+  g_min_log_level     log.c:14            LOG_INFO             多进程各自副本，改不生效于他人
+  worker_stop         epoll_server.c:20   0                    每 worker 独立；信号退出用
+  self_pid            epoll_server.c:21   0                    worker 自身 pid，用于日志
+  last_active[1024]   epoll_server.c:22   time_t 数组          按 fd 索引，越界风险(D10)，O(1024) 扫描
+  global_stop_flag    master.c:17         0                    master 退出标记；pause 竞争(D17)
+
+  【结论】请求/响应/配置/用户数据全部走函数参数指针传递，全局变量只承担
+  "日志句柄 + 进程标记 + 连接活跃表"三类职责，这点设计是干净的；
+  问题集中在 last_active 的数组建模与日志的多进程共享。
+
+3.3 缓冲区尺寸常量（改大小时必须同步检查的地方）
+  HTTP_URI_BUF    256   http_parser.h:5   → 超长 URI 静默截断后参与路由匹配
+  MAX_HDR_COUNT    64   http_parser.h:9   → 超过直接 400（合理）
+  HTTP_BODY_BUF  4096   http_parser.h:10  → body 超长截断，但 body_len 记截断值
+  RESP_BUF       4096   http_response.h:3 → 静态文件/搜索结果的上限，D02/D03 根因
+  MAX_ROUTE_COUNT 128   config.h:7        → 路由上限
+  FILE_PATH_BUF_LEN 512 config.h:6        → 拼接 blog 路径
+  MAX_CONN_FD    1024   epoll_server.c:19 → last_active 数组边界
+  EPOLL_EVENT_NUM 128   epoll_server.c:18 → 单次 epoll_wait 事件上限
+
+================================================================================
+第 4 章  模块详解（按文件）
+================================================================================
+每个模块固定四段：职责 / 对外接口 / 内部实现 / 关键流程与缺陷。
+
+--------------------------------------------------------------------------------
+4.1  main.c（26 行，纯编排）
+--------------------------------------------------------------------------------
+职责：命令行校验 → 初始化 → fork → 等信号 → 回收 → 清理。
+
+对外接口
+  L5  int main(int argc, char **argv)
+      分支：argc != 2 打印用法并 return 1
+            master_init 失败 → master_cleanup 后 return 1
+      正常：master_fork_workers → master_run_loop → master_terminate_workers
+            → master_cleanup → printf 退出
+
+关键流程
+  MasterCtx 是 main 的栈变量，生命周期覆盖整个进程；fork 时子进程天然获得副本，
+  这是"无需传参即可拿到全量数据"的关键设计。
+
+缺陷
+  - 失败分支调用 master_cleanup 时 ctx 已 memset 但日志尚未初始化时
+    log_close_all 访问 fd=-1 是安全的（有判断），暂无问题。
+  - 未检查 master_fork_workers 返回值（恒 0），fork 全失败时 master 空转。
+
+--------------------------------------------------------------------------------
+4.2  master.c（139 行，进程管理）
+--------------------------------------------------------------------------------
+职责：监听 socket、初始化全量资源、fork worker、信号、回收、清理。
+
+对外接口（master.h）
+  L24 int  master_create_listen(server_config_t *cfg)
+      socket(AF_INET, SOCK_STREAM|SOCK_NONBLOCK) → SO_REUSEADDR + SO_REUSEPORT
+      → bind(host:port) → listen(backlog=16)；任一失败 close 并返回 -1
+      ⚠ backlog 仅 16（LISTEN_BACKLOG，master.h:11 与 epoll_server.h:7 重复定义）
+  L55 int  master_init(MasterCtx *ctx, const char *conf_path)
+      1) memset(ctx) + global_stop_flag=0
+      2) load_config("internal_auto_load", &ctx->cfg)  ← 见 D07，路径被忽略
+      3) print_config（打印到 stdout）
+      4) log_init_all(access, system, log_max_size) + log_set_level
+      5) user_list_init → user_load_from_csv("data/users.csv")
+         → user_index_init → user_index_build_shuffle
+      6) chinese_user_list_init → chinese_user_load_from_csv("data/chinese_users.csv")
+      7) user_service_init(&ctx->user_svc, 三容器)
+      8) master_create_listen → worker_cnt = cfg.worker_processes
+         → malloc(worker_pids)
+      9) signal(SIGINT/SIGTERM, master_sig_handler); signal(SIGCHLD, SIG_IGN)
+     10) log_info_sys("master init complete")
+      ⚠ 5/6 两步的返回值全部未检查：CSV 缺失仅少数据，不阻断启动（与 test_day07
+        文档"CSV 缺失应退出"的预期不一致）。
+      ⚠ 7 之前失败直接 return -1，已打开的日志 fd 由 main 的 cleanup 兜底关闭。
+  L87 int  master_fork_workers(MasterCtx *ctx)
+      循环 i<worker_cnt：fork
+        子进程 → worker_epoll_run(listen_fd, &cfg, &user_svc) → _exit(0)
+        父进程 → 存 pid + 记日志；fork<0 仅记日志并 continue（不重试）
+  L106 void master_run_loop(MasterCtx *ctx)
+      while(!ctx->stop_flag && !global_stop_flag) pause();
+      ⚠ pause 与条件检查之间存在信号丢失窗口（D17）：若 SIGINT 恰在检查后、
+        pause 前到达，进程会永久挂起。
+  L115 void master_terminate_workers(MasterCtx *ctx)
+      对每个 pid kill(SIGTERM) → while(waitpid(-1,&st,0)>0);
+      ⚠ SIGCHLD 已 SIG_IGN，waitpid 实际返回 -1/ECHILD；无超时强杀（KILL）兜底。
+  L129 void master_cleanup(MasterCtx *ctx)
+      log_close_all → close(listen_fd) → free(worker_pids) → user_index_free
+      → user_list_free → chinese_user_list_free → log_info_sys(...)
+      ⚠ 最后这条 log_info_sys 在 fd 已关闭后写，日志必然丢失。
+
+内部函数
+  L18 static void master_sig_handler(int sig)  只置 global_stop_flag=1（async-signal-safe）
+
+修正建议
+  - 用 sigaction + sigprocmask 消除 pause 竞争（或用 sigsuspend）。
+  - 父进程用 waitpid(WNOHANG) 循环 + SIGCHLD handler 实现 worker 拉起。
+  - 检查 CSV/监听失败并回滚；把 LISTEN_BACKLOG 收敛到一个头文件。
+
+--------------------------------------------------------------------------------
+4.3  epoll_server.c（136 行，网络 I/O 核心）
+--------------------------------------------------------------------------------
+职责：worker 侧事件循环：accept、收包、调用路由、发包、日志、超时回收。
+
+对外接口
+  L37 int worker_epoll_run(int listen_fd, server_config_t *cfg, user_service_t *svc)
+      1) self_pid=getpid(); 安装 SIGINT/SIGTERM；SIGPIPE 置 SIG_IGN
+      2) epoll_create1(0)；listen_fd 加入（EPOLLIN|EPOLLEXCLUSIVE）
+      3) recv_buf = malloc(max_request_bytes + 1)（每 worker 一次，复用）
+      4) while(!worker_stop):
+           epoll_wait(epfd, events, 128, 100ms)
+           EINTR → continue；其它错误 → break
+           【超时扫描】遍历 fd 0..1023，last_active>0 且超时 → epoll_del_fd
+           for 每个事件：
+             listen_fd → accept 循环（非阻塞、EINTR/EAGAIN 退出）→ 设 O_NONBLOCK
+                        → 注册 EPOLLIN|EPOLLET → last_active[cfd]=now
+             客户端   → read 循环（EAGAIN 停、0 视为对端关闭、<0 出错关闭）
+                        → total_read>=max → pre_err=413
+                        → http_parse 失败 → pre_err=400
+                        → 栈上 HttpRequest/HttpResponsePackage
+                        → route_dispatch(...)
+                        → 单次 write(resp_buf, buf_len)
+                        → getpeername 取 IP + log_access
+                        → keep_alive==0 ? epoll_del_fd : 刷新 last_active
+      5) 退出：usleep(worker_shutdown_timeout_ms*1000) → free(recv_buf) → close(epfd)
+
+内部函数
+  L24 static void worker_sig_handler(int)   置 worker_stop=1
+  L29 static void epoll_del_fd(int epfd,int fd)  EPOLL_CTL_DEL + close + last_active[fd]=0
+
+缺陷（本文件最密集，全部是 P1）
+  D10 L22/L84：last_active 以 fd 为下标，MAX_CONN_FD=1024，但 accept 未校验
+      cfd < 1024；高并发或 fd 被大量占用时越界写全局数组（可被利用）。
+  D11 L62-64：超时扫描在遍历 events 之前统一关闭 fd；若被关的 fd 正好也在
+      本轮 events 里，后续 read 得到 EBADF，再走 epoll_del_fd 又 close 一次，
+      而此时 fd 号可能已被新 accept 复用 → 误关他人连接。
+  D12 L92-102：ET 模式只读一轮；read 返回 EAGAIN 即认为"报文完整"。
+      半包（header 分两次到达）必然 400；粘包（两个请求一起到）第二个请求丢失。
+      也未按 Content-Length 校验收满 body（这部分只写在路由兜底里）。
+  D13 L122：write 一次了事。非阻塞 socket 可能只写一部分（返回 < buf_len）
+      甚至 EAGAIN，当前仅打印错误；响应被截断而日志仍记 200。
+  D19 L144：退出前 usleep(3s) 阻塞，既不处理剩余请求也不 redefine 优雅程度。
+  D20 max_clients 配置全程未被使用：没有任何连接数限制。
+  其他：accept 的 cli_len 未在循环内重置；time() 秒级精度导致 cost 恒为 0ms。
+
+修正建议（优先级从高到低）
+  1) 引入 per-connection 结构 {fd, buf, len, parsed_len, state, deadline}，
+     实现"读到 Content-Length 收满 → 解析 → 响应 → 若缓冲仍有剩余则循环处理"。
+  2) 超时扫描先收集候选，再结合"本轮已就绪集合"排除；或用 min-heap 存 deadline。
+  3) 响应改为发送队列 + EPOLLOUT，处理部分写。
+  4) fd 上界检查 / 用哈希或数组 + 位图；连接数达到 max_clients 返回 503。
+
+--------------------------------------------------------------------------------
+4.4  http_parser.c（212 行，协议解析）
+--------------------------------------------------------------------------------
+职责：把 TCP 字节流解析成 HttpRequest；Base64 解码与 Basic Auth 提取。
+
+对外接口
+  L113 int http_parse(char *buf, int buf_len, HttpRequest *req)
+       1) memset(req); req->content_length=-1
+       2) 读请求行（遇到 \r，要求紧随 \n，否则 -1）
+          sscanf("%s %s %s") 取 method/uri/version，三者缺一即 -1
+       3) 方法白名单 GET/POST/PUT/DELETE/HEAD/OPTIONS，否则 -1
+       4) 循环读 header 行：无冒号跳过；空行结束；
+          Connection → keep_alive（仅显式 keep-alive 置 1；close 置 0；默认 0）
+          Content-Length → str_is_valid_uint，非法置 -1（不阻断）
+          header_cnt 达 64 → -1
+       5) body = 剩余字节，最多 HTTP_BODY_BUF-1，body_len=实际拷贝长度
+       返回 0/-1
+  L95  const char* http_get_header(HttpRequest*, const char *key)   大小写不敏感遍历
+  L19  int base64_decode(const char *in,char *out,size_t out_max)
+       标准字母表；跳过空白；'=' 用 -2 标记；非法字符 -1
+  L44  int parse_basic_auth(HttpRequest*, char *user, char *pwd)
+       要求头部以 "Basic " 开头 → 解码到 128B → 以第一个 ':' 分割 → 各截 31B
+
+内部函数
+  L9  static int b64_char_val(char)
+  L66 static void str_safe_cpy(char *dst,const char *src,size_t max)
+  L80 static int str_is_valid_uint(const char*,int*)   strtol + 越界检查
+  头文件内联：hex2c（http_parser.h:28）、url_decode（http_parser.h:35，%xx 与 '+'）
+
+缺陷
+  D12 相关：本函数假设"一次调用拿到完整报文"，无状态、无重入。
+  D14 L159：keep_alive 默认 0 → HTTP/1.1 不写 Connection 头时也按短连接处理，
+      与 RFC 默认持久连接相反；ab/浏览器实际都会显式发 keep-alive，所以没暴露。
+  L177-178：空行判断为 li==0；若请求头以 "\r\n" 结束且后面还有 body，
+      流程正确；但若报文在 header 结束后被截断（无空行），返回 -1 → 400。
+  L222：body_remain 用 end-p 计算，而 buf 是 recv_buf（malloc(max+1)），
+      buf_len=total_read，逻辑正确；但 body 超 4095 截断，body_len 记截断值，
+      与 content_length 不等，靠上层判断（而那个判断已成死代码）。
+  D15：uri 原样保存，含 query string，路由精确匹配会失败。
+  未校验 HTTP 版本（"HTTP/9.9" 也接受）；未处理 Transfer-Encoding: chunked
+  （test13b 期望 400，实际会把它当普通 body 解析成功）。
+
+修正建议
+  - 拆成"增量解析状态机"：PARSE_LINE / PARSE_HEADERS / PARSE_BODY，逐字节喂入。
+  - 先解析 Content-Length，再判断是否收满；chunked 直接 501/400。
+  - 路由匹配前剥离 '?'；HTTP/1.1 无 Connection 头默认 keep-alive。
+  - 对 URI 做长度/字符集校验，拒绝控制字符。
+
+--------------------------------------------------------------------------------
+4.5  request_handler.c（274 行，业务路由，全项目最复杂）
+--------------------------------------------------------------------------------
+职责：唯一业务入口。前置错误、路径安全、路由匹配、鉴权、handler 分发、
+      两个"兜底"动态接口（中文用户搜索、/blog/* 静态）。
+
+对外接口
+  L117 int route_dispatch(HttpRequest *req, user_service_t *svc,
+                          server_config_t *cfg, http_status_code_t pre_err,
+                          HttpResponsePackage *out_pkg)
+      决策顺序（重要，建议背下来）：
+        (a) 入参空 → -1
+        (b) pre_err != 200 → http_make_response(pre_err) 返回
+        (c) URI 含 "../" → 403
+        (d) find_matched_route：先精确、后动态（方法必须相等）
+        (e) 未命中：
+              collect_allow 收集同路径其它方法 → 有则 405(Allow)
+              否则先 http_make_response(404)（⚠ 随后可能被覆盖，见 D01）
+              再：POST /api/chinese_user/search → 校验 CL/Content-Type/参数
+                  → user_service_search_cuser → 拼文本 200
+                  /blog/* → 拼路径 → http_make_static_file_resp
+              匹配则 404 直接返回
+        (f) 命中：auth_check（ROLE_PUBLIC 直接放行；否则 Basic → 401）
+        (g) switch(handler)：
+              HANDLER_STATIC_INDEX → blog/index.html
+              HANDLER_HELLO        → "Hello, Web!\n"
+              HANDLER_SEARCH       → blog/search.html
+              HANDLER_USER_FIND    → BST 查用户，拼 "User:%s Pwd:%s Phone:%s"
+              default              → 500
+        (h) 静态文件返回 -1/-2/-3 → 500/403/404
+
+内部函数
+  L9  static int is_path_unsafe(const char *uri)        strstr(uri,"../")
+  L14 static int parse_form(body,body_len,uname,phone)  去 CR/LF → strtok("&")
+                                                        → 按 '=' 切 → url_decode
+  L42 static int route_match_exact(route_rule_t*,path)   strcmp
+  L47 static int route_match_dynamic(rule,path,out,max)  取 ':' 前缀做前缀匹配，
+                                                        再截到 '/','?',' ' 为止
+  L64 static route_rule_t* find_matched_route(cfg,req,param,pmax)  两轮遍历
+  L84 static int collect_allow(tab,uri,buf,bmax)         拼接 Allow 头
+  L105 static int auth_check(rule,req,svc)               0 通过 / 1 无凭证 / 2 失败
+
+缺陷
+  ★ D01 L151-218：整段中文用户搜索逻辑写在"无匹配路由"分支内。而配置
+    route_5 的 handler=null 被保留进路由表（config.c:273 注释"已删除过滤null
+    的判断"），于是 POST /api/chinese_user/search 会命中 route_5 → switch 到
+    default → 500。查询功能实际不可用，兜底是死代码。
+      【复核命令】curl -i -X POST -d "username=赵安&phone=" \
+                  http://127.0.0.1:8080/api/chinese_user/search
+      【修法】二选一：删除 conf 里 route_5（恢复兜底），或给 switch 加
+      case HANDLER_NULL 走同一段查询逻辑（推荐后者，顺便把查询抽成函数）。
+  ★ D03 L181-191：`off += snprintf(body+off, sizeof(body)-off, ...)`。
+      body 是 2048B 栈数组，snprintf 返回"本应写入长度"，结果集超过约 40 条时
+      off>2048，`sizeof(body)-off` 变成巨大 size_t → 越界写栈。模糊搜索
+      （strstr）一个常见姓氏即可命中上千条，属可利用的栈溢出。
+  ★ D04 L261：鉴权通过后把目标用户的 password 原样返回，任何登录用户都能
+      枚举全站密码；搜索接口同样逐条输出密码。
+  L205：/blog/ 前缀判断在 404 之后执行，逻辑上"先判死再复活"，维护困难；
+      uri 含 query 时拼接文件名失败 → 404。
+  L148-149：404 响应先生成再被覆盖，白做一次 snprintf；若后续分支忘记覆盖
+      就会返回 404（当前靠 return 0 保证，但结构脆弱）。
+  L141：405 判定优先于 /blog/ 兜底，GET 一个只注册了 POST 的 /blog/x 会 405。
+  L47-62：动态匹配只支持"一个 :param 且在末尾"，不支持 /users/:id/posts。
+  L9：穿越检测仅匹配 "../" 字面量；不处理 URL 编码变体，也不做 realpath
+      规范化。当前 uri 未解码所以不可直接利用，但一旦加解码就会失守。
+  L105-115：auth_check 返回 1/2 都被上层合并为 401，无法区分"缺凭证"与
+      "密码错"（这对排障不友好，但符合最小信息泄露原则，可保留）。
+
+修正建议
+  - 把三个业务 handler 抽成 static 函数（handle_cuser_search / handle_static /
+    handle_user_find），route_dispatch 只做决策，长度立刻减半。
+  - 路由表显式区分 HANDLER_NULL 语义：要么禁止入库，要么实现。
+  - 响应正文禁止包含 password；改为返回 id/username/phone（脱敏）。
+
+--------------------------------------------------------------------------------
+4.6  http_response.c（186 行，响应构造）
+--------------------------------------------------------------------------------
+职责：状态码页面、纯文本 200、静态文件 200（含 MIME）。
+
+对外接口
+  L133 int http_make_response(code, uri, keep_alive, allow_methods, pkg)
+       memset(pkg) → 按 code 调 build_400/401/.../500 → buf_len=strlen(resp_buf)
+       200 分支只初始化，不产内容（调用方自己填）
+  L174 int http_make_plain_200(pkg, body, body_len, keep_alive)
+       固定 "HTTP/1.1 200 OK / text/html / Content-Length / Connection"
+       ⚠ 纯文本却声明 text/html（无害但不严谨）
+  L190 int http_make_static_file_resp(pkg, file_path, keep_alive) → build_blog_static_response
+
+内部函数
+  L8  static const char* get_mime_type(path)   .html/.css/.js/.png/.jpg/.jpeg/.gif/.ico，
+                                              兜底 application/octet-stream
+  L29 static int build_static_header(buf,max,len,mime,keep_alive)
+  L38 static int build_blog_static_response(pkg,path,keep_alive)
+        memset(resp_buf) → stat（失败 -3、目录 -1、无 S_IRUSR -2）→ fopen
+        → 写头 → fread 循环填 body → buf_len = hdr + flen
+  L63~L131 build_400/401/403/404/405/413/415/500
+        统一 "HTTP/1.1 <code>" 无 reason phrase；除 401/405 外用 Connection: close
+        （⚠ 与请求的 keep_alive 不一致：错误页强制 close，但上层仍可能按
+         pkg->keep_alive 保留连接，造成客户端等不到关闭）
+
+缺陷
+  ★ D02 L52-57：resp_buf 只有 4096B，fread 最多填满 4096；但 buf_len 直接写成
+      hdr+文件大小。blog/img/logo.png(124KB)、banner.jpg(115KB)、avatar.gif(228KB)
+      一旦被访问，write() 会从 4KB 缓冲区向外读 100KB+ → 越界读（大概率 EFAULT
+      或段错误），客户端拿到"声明 124KB 实际不足"的坏响应。
+      【复核命令】curl -o /dev/null -v http://127.0.0.1:8080/blog/img/logo.png
+  L45：只检查 owner read 位，未检查 S_ISREG（设备文件也能被读）。
+  L56：响应头 Content-Length 正常，但实际发送字节取决于越界内存，二者不一致。
+  L63-131：8 个 build_* 函数几乎复制粘贴，参数 uri/keep_alive 有的未使用。
+  405 的 Allow 由调用方拼接，若为空会输出 "Allow: "。
+
+修正建议
+  - 大文件走 sendfile()/mmap，头与体分两次写；小文件动态 malloc(len+header)。
+  - 统一响应构造：一个 http_header_write(fd/file, code, headers) 原语。
+  - 错误响应尊重 keep_alive（除 400/413 等应强制 close 的场景需显式声明）。
+
+--------------------------------------------------------------------------------
+4.7  config.c（526 行，配置解析，全项目最长）
+--------------------------------------------------------------------------------
+职责：解析 key=value 配置（主）与 JSON 配置（备），生成 server_config_t + 路由表。
+
+对外接口
+  L505 int load_config(const char *path, server_config_t *config)
+       (void)path；先 load_conf_file("conf/server.conf")，失败再
+       load_json_file("conf/server.json")；两者都失败返回 -1
+  L524 void print_config(const server_config_t *config)
+       打印全部标量 + 路由表（含 handler/role/dynamic/param）
+
+内部函数
+  L9  remove_newline    L25 str_trim     L36 str_to_handler   L47 str_to_role
+  L54 parse_path_dynamic_flag   含 ':' → is_dynamic=1，param 名=冒号后；
+                               若冒号后还有 '/' 则返回 -1（不支持多级参数）
+  L68 check_duplicate_route     同 method+path 去重
+  L79 is_valid_http_method      6 种方法白名单
+  L89 load_conf_file
+       逐行 fgets（256B）→ 去注释 '#' → strtok("=") 拆 key/value
+       route_N_method/path/handler/role 先暂存到 4 个二维数组
+       标量按 strcmp 分派，带范围修正：
+         port 0..65535；max_clients>0；worker_processes>0；
+         max_request_bytes>128 否则 1024；keep_alive_timeout>0 否则 5；
+         log_max_size>0 否则 1MB
+       最后统一校验：四字段齐全、方法合法、动态标记合法、handler/role 可识别、
+       非重复，才写入 route_tab（上限 128）
+  L293 load_json_file
+       整文件读入（≤4KB）→ 手写状态机逐字符扫描 → 顶层标量赋值
+       → "routes" 数组内逐对象解析
+
+缺陷
+  ★ D07 L507/(void)path + L511/L516：传入的配置路径被完全忽略，永远读
+      conf/server.conf。所以 `./mini_web_server /tmp/x.conf` 也能正常启动，
+      与 docs_day7.txt"配置路径不存在应失败退出"的验收标准相反。
+  ★ D08 L392-395：`if(strcmp(k,"method")) { rt.method=v; }` —— 条件写反：
+      当 k 不是 "method" 时反而把值写进 method。四个字段全错位，
+      JSON 模式的路由表实际不可用（且默认走 .conf，问题被掩盖）。
+      另外 L371-402 的嵌套解析用 `p++` 跳过分隔符，无任何错误恢复，
+      遇到转义/嵌套数组即失效。
+  ★ D09 L273、L487：注释"已删除过滤null的判断"——正是 D01 的源头。
+      同时 config.c 与 request_handler.c 各有一套"路由是否可用"的认知，
+      配置层允许 null，业务层不认识 null，责任边界不清。
+  L117：strtok(line,"=") 会破坏值中的 '='（如 Base64 配置值）；
+      key 未 trim（当前文件格式恰好无空格）。
+  L104-107：4 个 char[128][256]/[32] 临时数组 = 约 40KB 栈空间，可接受但不优雅。
+  L309：JSON 文件 >4KB 直接失败；真实 server.json 1002B 尚可。
+  L23 注释与 L155 分派：`log` 键解析后几乎不用（真正生效的是
+      access_log_path/system_log_path）。
+  L511：硬编码相对路径 → 只能从项目根目录启动。
+
+修正建议
+  - 尊重入参：path 为空才回退默认；启动时打印实际使用的配置文件绝对路径。
+  - JSON 用 cJSON（单文件可内嵌）替换手写解析器，或直接删除 JSON 支持。
+  - 配置层拒绝 null handler（或映射为明确的 HANDLER_NULL 并保证业务层实现）。
+  - 把"校验 + 修正"抽成 validate_config()，便于单测。
+
+--------------------------------------------------------------------------------
+4.8  log.c（129 行，日志）
+--------------------------------------------------------------------------------
+职责：访问日志 + 系统日志两套通道，4 级过滤，按大小滚动。
+
+对外接口
+  L48 log_init_all(access_path, sys_path, max_sz)  建 logs 目录 + open 两个 fd（O_APPEND）
+  L67 log_set_level(str)                            DEBUG/INFO/WARNING/ERROR，未知值不改
+  L90/95/100/105 log_debug/log_info_sys/log_warn/log_error_sys
+                                                   低于全局等级跳过（ERROR 永远输出）
+  L110 log_access(pid,fd,ip,method,uri,status,cost,body_len,keep_alive)
+  L127 log_close_all()                              关闭两 fd 置 -1
+
+内部函数
+  L16 mk_log_dir()        opendir("logs") 失败则 mkdir(0755)
+  L27 log_rotate(ctx)     close → path+"_1.log" → rename → 重新 open
+  L41 get_file_size(fd)   fstat
+  L76 log_write(ctx,tag,msg)  先判大小触发轮转 → 拼 "[YYYY-MM-DD HH:MM:SS] TAG msg\n"
+                              → write 一次
+
+缺陷
+  D18 多进程同时写同一 fd（O_APPEND 保证单次 write 原子性，通常不交错），
+      但轮转是"判断大小 → close → rename → open"三步，两个 worker 可能同时
+      触发：一个 rename 后另一个 rename 覆盖备份、或往旧 inode 继续写丢日志。
+  L84 localtime 返回静态缓冲区，多线程下不安全（当前单线程，隐患）。
+  L120 cost 由 time() 秒差算，恒为 0ms，性能数据无参考价值（应 clock_gettime）。
+  L129 `if (fd > 0)`：fd==0 时不会关闭（0 是 stdin，正常不会出现，但语义应为 >=0）。
+  D30 无日志级别标签统一（[WARNING] vs [ERROR] 风格一致，尚可）。
+  日志内容无请求 ID、无 worker 标识以外的东西，排障靠 pid+fd。
+
+修正建议
+  - 每个 worker 打开自己的日志路径（如 access.log.<pid>）或统一由 master 收集；
+    轮转用 flock 保护，或改用 logrotate + SIGHUP 重开。
+  - 耗时改 clock_gettime(CLOCK_MONOTONIC)，微秒精度。
+  - 增加 request_id、状态码分布、慢请求阈值告警。
+
+--------------------------------------------------------------------------------
+4.9  user_store.c（98 行，普通用户链表）
+--------------------------------------------------------------------------------
+职责：普通（英文）用户的最基础单链表存储 + CSV 读写。
+
+对外接口
+  L5  user_list_init(list)                     head=NULL/count=0
+  L14 user_add(list,name,pwd,phone)            先 user_find 查重 → 头插
+  L23 user_find(list,name,&step)               线性遍历，step 输出比较次数
+  L33 user_del(list,name)                      遍历删除并 free
+  L48 user_list_print(list)                    调试打印
+  L56 user_list_free(list)
+  L66 user_load_from_csv(list,path)            跳表头，逗号切三列
+  L87 user_save_to_csv(list,path)              写表头 + 全量
+
+内部函数
+  L6  static user_t* new_u(...)   malloc + strncpy（⚠ 未置 '\0'，靠 31/31/15 截断
+                                  且源串更长时无终止符；当前数据均短，未暴露）
+
+缺陷
+  ★ D05 L76-81：`tok = strtok(NULL,","); strncpy(pw,tok,31);` 无 NULL 判断。
+      任何一行少一列（空行、末尾缺列、CRLF 边界）都会对 NULL 解引用 → 启动崩溃。
+      同理 phone 的 `strchr(tok,'\n')` 也在 tok 为 NULL 时崩。
+  L75/L81：strncpy 不保证 '\0'（源长度 >= n 时），后续 strcmp 可能越界读。
+  L70：表头无条件跳过，若 CSV 无表头会丢第一条。
+  L97：无锁。普通用户链表只在 master 初始化阶段写入，之后只读，
+      当前无并发问题；但若未来加"注册接口"就会立刻变成数据竞争。
+  L66：CSV 用逗号分隔且不处理引号/转义，用户名含逗号即解析错位。
+
+修正建议
+  - 用 getline + 手写 split，逐列判空；或换 inih/csv 库。
+  - 内存分配失败检查；字段赋值统一 snprintf。
+  - 长期：与 chinese_users 合并成一套"用户仓储"，避免两套几乎相同的代码。
+
+--------------------------------------------------------------------------------
+4.10 user_index.c（85 行，BST 索引）
+--------------------------------------------------------------------------------
+职责：给普通用户建二叉搜索树，把 O(n) 查询降到 O(log n)（期望）。
+
+对外接口
+  L33 user_index_init(idx)                    root=NULL/size=0
+  L38 user_index_build_shuffle(idx,list)     链表 → 指针数组 → shuffle → 逐个插入
+  L58 user_index_find(idx,name,&step)        迭代查找，step 输出深度
+  L78 user_index_print(idx)                  中序打印（即字典序）
+  L91 user_index_free(idx)                   递归释放
+
+内部函数
+  L7  new_node     L14 bst_ins（递归，重复用户名 ok=0）    L23 shuffle（Fisher-Yates）
+  L71 inorder      L84 free_n（递归）
+
+缺陷
+  D23 L24：srand(time(NULL)) 每秒同种子；随机插入只让树"大概率"平衡，
+      最坏仍退化 O(n)。10 万节点若退化成链，递归插入会爆栈（bst_ins 递归）。
+  L14：递归插入；10 万节点树深期望 ~2log n ≈ 34，尚安全，但极端数据有风险。
+  L38：链表节点指针被 BST 引用，释放顺序必须是"先树后链"（master_cleanup 正确）。
+  无删除/更新索引的能力：user_del 后 BST 里会留悬空指针（当前无运行时删除路径）。
+
+修正建议
+  - 换哈希表（开放寻址或 uthash），O(1)、无平衡问题、支持删除。
+  - 若坚持树，用 AVL/红黑或跳表，并把插入改迭代。
+  - 与 user_store 合并为"以用户名为 key 的索引结构"，删改时同步。
+
+--------------------------------------------------------------------------------
+4.11 chinese_users.c（228 行，中文用户链表 + 读写锁）
+--------------------------------------------------------------------------------
+职责：支持 UTF-8 中文用户名的链表存储，带 pthread_rwlock 的 CRUD 与联合查询。
+
+对外接口
+  L42 chinese_user_list_init(list)              memset + rwlock_init
+  L48 chinese_user_list_free(list)              写锁 → 释放全部节点 → destroy
+  L63 chinese_user_load_from_csv(list,path)     写锁 → 清空 → 跳表头 → 切三列 → 无锁新增
+  L120 chinese_user_save_to_csv(list,path)      读锁内 memcpy 到临时数组 → 解锁后写文件
+  L154 chinese_user_add(list,u,p,ph)            参数校验 → 写锁 → 查重头插
+  L165 chinese_user_del(list,name)              写锁 → 遍历删除
+  L187 chinese_user_update(list,name,newpwd,newphone)  写锁 → 非空字段覆盖
+  L212 chinese_user_search(list,name_key,phone_key,&cnt)
+        读锁；name_key 非空则 strstr 模糊匹配，phone_key 非空则 strcmp 精确；
+        两轮遍历（先计数、再拷贝）→ 返回堆数组（调用方 free）
+
+内部函数
+  L9  cuser_new           L26 cuser_add_nolock（加载时避免重入死锁）
+
+亮点（值得保留的设计）
+  - 加载/保存都避免"锁内做 IO"：保存先拷贝再写文件。
+  - 新增用内部无锁版本，公共接口负责加锁，层次清楚。
+  - 字段长度宏化（CUSER_USERNAME_LEN 64 支持中文 3 字节 × 21 字）。
+
+缺陷
+  D24 L135-137：memcpy 整个节点（含 next 指针）到结果数组，语义混乱
+      （数组元素不是链表节点，next 无意义）。虽只读字段、free(arr) 正确，
+      但容易被后人误用。
+  L212-263：查询是两次全表遍历（20 万次 strcmp/strstr），10 万数据下单次
+      约几毫秒；且结果集大小由名字模糊匹配决定，可能上千条 → 直接撑爆上层
+      2KB 响应缓冲（与 D03 联动）。
+  L240：malloc 结果未判空后的 memset 顺序正确；但 cnt 与第二次遍历的
+      match_cnt 在锁内一致，OK。
+  无分页/上限参数：search 必须加 limit，否则是 DoS 面。
+  密码明文；无索引（按手机号也是全表扫）。
+
+修正建议
+  - 结果改成分页：limit/offset（默认 20，最大 100）。
+  - 按手机号建哈希索引；姓名模糊查询可用简单倒排或前缀树（中文可先按首字）。
+  - 与 user_store 统一为一种存储实现，减少 300 行重复。
+
+--------------------------------------------------------------------------------
+4.12 user_service.c（41 行，服务门面）
+--------------------------------------------------------------------------------
+职责：把三种底层容器包成一个 user_service_t，业务层只依赖这个门面。
+
+对外接口
+  L5  user_service_init(svc,ul,ui,cul)            绑定三个指针
+  L13 user_service_find_user(svc,name,&step)      → user_index_find
+  L20 user_service_search_cuser(svc,name,phone,&cnt) → chinese_user_search
+  L27 user_service_add_cuser / L33 del / L39 update  → 对应链表函数（当前无调用方）
+  L45 user_service_free_cuser_result(arr)         free 封装
+
+缺陷
+  纯转发，无参数校验之外的逻辑；add/del/update 三个接口没有任何 HTTP 入口
+  （无注册/改密/删除接口），属"预留但未接线"。
+  L20 未校验 name_key/phone_key 同时为空的情况（底层会返回 NULL，行为正确）。
+
+建议
+  门面层是后续换存储（SQLite/Redis）的正确接缝，改造时保持这层签名不变即可。
+
+================================================================================
+第 5 章  完整业务流程
+================================================================================
+
+5.1 启动时序（master）
+  ┌ main(argc=2)
+  │   argc!=2 → 打印 Usage → exit 1
+  ├ MasterCtx ctx（栈，~23MB 数据在堆，ctx 本身很小）
+  ├ master_init(ctx, argv[1])
+  │   1 memset(ctx)、global_stop_flag=0
+  │   2 load_config → 实际读 conf/server.conf
+  │       → 解析 15 个标量 + 5 条路由 → 校验去重
+  │   3 print_config（stdout，fork 前已 flush 风险见下）
+  │   4 log_init_all → mkdir logs、open access/system（O_APPEND）
+  │   5 log_set_level(INFO)
+  │   6 user_list_init → user_load_from_csv("data/users.csv")
+  │       约 10 万次 malloc(88B) + 头插 → 链表逆序
+  │   7 user_index_build_shuffle → 指针数组 + Fisher-Yates + 递归插入 BST
+  │   8 chinese_user_list_init → 加载 chinese_users.csv（10 万节点，120B）
+  │   9 user_service_init（绑定三容器）
+  │  10 master_create_listen：socket/bind/listen（非阻塞、REUSEADDR/PORT）
+  │  11 worker_cnt=2、malloc pid 数组
+  │  12 signal(SIGINT/SIGTERM) + SIGCHLD=SIG_IGN
+  │  13 log "master init complete"
+  ├ master_fork_workers
+  │   fork ×2：子进程 → worker_epoll_run(...) → _exit(0)
+  │            父进程 → 记录 pid → log "fork worker pid: N"
+  ├ master_run_loop：pause() 直到 global_stop_flag
+  ├ [收到 Ctrl+C]
+  ├ master_terminate_workers：kill(SIGTERM) ×N → waitpid(-1)
+  └ master_cleanup：close logs → close listen_fd → free pids →
+                    free BST → free 普通链表 → free 中文链表（含锁 destroy）
+      注意释放顺序：BST 节点引用 user_t，必须先树后链，否则悬空。
+
+  失败路径：load_config / log_init_all 返回 -1 → master_init 返回 -1 →
+  main 调 master_cleanup（此时部分资源未初始化，靠 memset + fd>0 判断兜底）。
+
+5.2 单次请求时序（worker）
+  T1  epoll_wait 返回 listen_fd 可读
+  T2  accept 循环：cfd → fcntl O_NONBLOCK → epoll_ctl ADD(EPOLLIN|EPOLLET)
+      → last_active[cfd]=now
+  T3  客户端发来 "GET / HTTP/1.1\r\nHost:...\r\n\r\n"
+  T4  epoll_wait 返回 cfd 可读
+  T5  read 循环：读到 EAGAIN 或读满 4096
+  T6  total_read>=4096 → pre_err=413；否则 http_parse
+      - 请求行残缺/方法非法/头未闭合 → -1 → pre_err=400
+      - 成功 → req.keep_alive（仅显式）、req.body/body_len、content_length
+  T7  route_dispatch：
+      pre_err → 生成错误页 → 跳到 T8
+      "../" → 403
+      路由匹配：GET / 命中 route_1（static_index, public）
+      鉴权：public → 放行
+      handler：拼 "./blog/index.html" → stat/fopen/fread
+        → 4KB 内文件正常（index.html 3060B）
+        → buf_len = 头 + 3060 = 3165（与日志一致）
+  T8  write(cfd, resp_buf, 3165)
+  T9  getpeername 取 IP → log_access(pid,fd,ip,GET,/,200,0ms,3165,keep-alive)
+  T10 keep_alive=1（curl 显式发送）→ 刷新 last_active，fd 保留
+  T11 同一连接后续请求重复 T4~T10，直到客户端 close 或 10s 空闲超时被扫描关闭
+
+5.3 状态码决策树（完全版）
+  pre_err==413 ───────────────────────────────▶ 413
+  pre_err==400 ───────────────────────────────▶ 400
+  uri 含 "../" ───────────────────────────────▶ 403
+  路由命中 & role=user & 无/错凭证 ────────────▶ 401
+  路由命中 & handler 未知/null ────────────────▶ 500   ← D01 命中这里
+  路由命中 & 静态文件：stat 失败/目录 ─────────▶ 500
+                        无读权限 ──────────────▶ 403
+                        fopen 失败 ────────────▶ 404
+  路由未命中 & 同路径有其它方法 ───────────────▶ 405（Allow）
+  路由未命中 & POST /api/chinese_user/search
+              & CL 非法或与 body 不符 ─────────▶ 400
+              & Content-Type 非表单 ───────────▶ 415
+              & 参数全空 ──────────────────────▶ 400
+              & 有结果/无结果 ─────────────────▶ 200
+  路由未命中 & /blog/* ────────────────────────▶ 200 / 403 / 404 / 500
+  其它 ───────────────────────────────────────▶ 404
+
+5.4 路由匹配细节
+  - 精确匹配：strcmp(rule.raw_path, uri) 且 method 完全相等。
+    ↑ uri 带 query string 时必然失配（D15）。
+  - 动态匹配：取规则中 ':' 之前的前缀，与 uri 做 strncmp；
+    参数值从 uri+plen 起截到 '/', '?', ' ' 之一；参数名只用于配置校验，
+    运行时并未按名字取值（handler 直接拿 path_param[0]）。
+  - 优先精确、再动态；同类内按配置顺序，先到先得。
+  - 405 收集：对每条规则，动态规则用前缀比、静态规则用全等比，把方法拼成
+    "GET, POST" 形式（未去重、未排序，顺序取决于配置）。
+
+5.5 静态资源流程
+  /            → blog_root/index.html
+  /search      → blog_root/search.html
+  /blog/<path> → blog_root/<path>（uri+6 跳过 "/blog/"）
+  其它 html/css/js/img 均走同一函数，MIME 由后缀决定。
+  ⚠ 只支持 4KB 以内文件（D02）；>4KB 的图片必然响应异常。
+
+5.6 中文用户搜索流程（设计意图，当前被 D01 阻断）
+  POST /api/chinese_user/search
+    Content-Type: application/x-www-form-urlencoded
+    body: username=赵安&phone=13800000000
+  → parse_form 去 CRLF、按 & 切、按 = 切、url_decode（+→空格，%xx→字节）
+  → 两者都空 → 400
+  → chinese_user_search：name 用 strstr（子串）、phone 用 strcmp（精确），AND 语义
+  → 结果逐条拼 "用户名:x 密码:y 手机号:z\n" → 200 text/plain;charset=utf-8
+  → 无结果 → "未查询到匹配用户"
+  ⚠ 结果无上限；含密码；当前因 route_5 的 null handler 返回 500。
+
+5.7 数据传递方式
+  - 请求/响应/配置/服务容器：全部函数参数指针，无全局请求态。
+  - 用户数据：master 初始化后只读；fork 后各 worker 拥有独立副本（COW）。
+  - 中文用户链表虽带 rwlock，但每进程单线程，锁始终无竞争。
+  - 日志：真·全局共享（跨进程同一 fd），是唯一跨进程共享的可写资源。
+
+================================================================================
+第 6 章  配置与路由
+================================================================================
+
+6.1 server.conf 全部键（当前生效值）
+  键                            当前值            含义 / 代码中的校验
+  ----------------------------  ----------------  ----------------------------------
+  server_name                   mini_web          仅打印
+  host                          0.0.0.0           inet_pton，非法则 bind 失败
+  port                          8080              0..65535
+  log                           logs/server.log   解析后基本不用（历史遗留）
+  max_clients                   1024              解析后从未生效（D20）
+  worker_processes              2                 >0，决定 fork 数
+  worker_shutdown_timeout_ms    3000              退出前 usleep 毫秒
+  max_request_bytes             4096              >128，收包硬上限（=响应缓冲大小）
+  http_keep_alive_timeout       10                >0，空闲连接回收秒数
+  blog_root                     ./blog            静态根目录
+  access_log_path               logs/access.log   访问日志
+  system_log_path               logs/system.log   系统日志
+  log_level                     INFO              DEBUG/INFO/WARNING/ERROR
+  log_max_size                  1048576           1MB 触发轮转
+
+6.2 路由定义语法（key=value 平铺）
+  route_<N>_method   GET|POST|PUT|DELETE|HEAD|OPTIONS
+  route_<N>_path     / 或 /users/:username（只允许一个 :param 且在末尾）
+  route_<N>_handler  static_index|hello|search|user_find|null
+  route_<N>_role     public|user
+  四个字段缺一则该条被丢弃；method 非法、role 未知、handler 未知、
+  同 method+path 重复，均静默跳过（无告警日志，排障不友好）。
+
+6.3 当前路由表（解析后 5 条）
+  #  method  path                        handler        role    dynamic  param
+  1  GET     /                           static_index   public  0        -
+  2  GET     /hello                      hello          public  0        -
+  3  GET     /search                     search         public  0        -
+  4  GET     /users/:username            user_find      user    1        username
+  5  POST    /api/chinese_user/search    null           public  0        -   ← D01
+
+6.4 server.json 与 .conf 的关系
+  加载顺序：conf/server.conf 优先；仅当其打开失败才尝试 server.json。
+  server.json 的路由解析有字段错位 bug（D08），即使启用也不可用。
+  两份配置的 worker_processes（2 vs 4）、max_request_bytes（4096 vs 2048）、
+  blog_root（./blog vs blog/）不一致，容易误判"改配置没生效"。
+
+================================================================================
+第 7 章  技术栈清单
+================================================================================
+
+7.1 语言与编译
+  C（C99 风格，混用部分 C89 声明）、gcc、make、-Wall -g、-lpthread。
+  无 -O2/-O3、无 -DNDEBUG、无头文件依赖追踪、无 sanitizer 开关。
+  产物直接落在源码目录（.o 与 ELF 已入库）。
+
+7.2 操作系统接口
+  socket/bind/listen/accept/connect、fcntl(O_NONBLOCK)、read/write/close、
+  epoll_create1/epoll_ctl/epoll_wait、fork/_exit、kill/waitpid/pause、
+  signal、getpeername、inet_pton/inet_ntop、setsockopt(REUSEADDR/REUSEPORT)、
+  stat/fopen/fread/fclose、opendir/mkdir、rename、fstat、localtime、usleep、
+  strtok/strstr/strncpy/snprintf/sscanf、strcasecmp。
+
+7.3 并发与同步
+  prefork 多进程 + 写时复制；EPOLLEXCLUSIVE（内核 4.5+）与 SO_REUSEPORT 双保险；
+  epoll 边缘触发；pthread_rwlock（仅中文用户链表，当前无竞争）；
+  信号驱动的停止标记（非 async-signal 安全的全局 int）。
+
+7.4 协议实现
+  HTTP/1.1 子集：请求行、头（≤64）、体（≤4096）、Connection、Content-Length；
+  Basic Auth（Base64）、Keep-Alive、MIME 8 类、状态码 9 个
+  （200/400/401/403/404/405/413/415/500）。
+  不支持：chunked、Range、gzip、HTTP/2、TLS、WebSocket、multipart。
+
+7.5 数据结构与算法
+  单链表（头插）、二叉搜索树（随机化插入）、数组、Fisher-Yates 洗牌、
+  线性查找、两轮遍历计数、字符串前缀匹配、Base64 解码、URL 解码。
+
+7.6 存储
+  CSV（逗号分隔，无引号转义、无事务），启动全量载入；
+  users.csv 99,992 条 / 3.56MB；chinese_users.csv 100,000 条 / 3.40MB。
+
+7.7 可观测性
+  双日志文件 + 4 级过滤 + 1MB 轮转；访问日志含 pid/fd/ip/method/uri/status/
+  cost/body_len/conn。无指标、无链路追踪、无健康检查端点。
+
+7.8 工具链与测试
+  gdb、valgrind（--leak-check/--track-fds）、curl、nc、ab（ApacheBench）、
+  bash 测试脚本 13 个。实际有效度：多数脚本只 echo 预期报文
+  （test13a/test13b 完全不发请求），test_day10 会 sed 改配置并压测。
+
+7.9 实测性能（doc/keep_alive_test.log）
+  环境：本机回环、2 worker、ab -n 10000 -c 20、GET /（3060B 静态页）
+  短连接：33857.33 req/s，Failed 0，总耗时 0.295s，P99 1ms
+  长连接：50149.45 req/s，Failed 0，Keep-Alive 10000/10000，总耗时 0.199s
+  解读：长连接提升 48%（省去三次握手与 fd 创建）；但该数字只代表 4KB 内
+  静态小文件，不代表动态查询（10 万条 CSV 上的链表/BST 查询）与大文件
+  （当前直接越界，D02）的表现。
+
+================================================================================
+第 8 章  缺陷与风险清单
+================================================================================
+
+8.1 汇总表
+  编号  级别  位置                          问题                              影响
+  ----  ----  ----------------------------  --------------------------------  ------------------------
+  D01   P0    request_handler.c:151-218    搜索逻辑在"未命中路由"分支，      核心 API 返回 500
+              config.c:273/487             route_5 的 null handler 被保留
+  D02   P0    http_response.c:52-57        静态文件 >4KB 时 buf_len 越界     图片全坏/越界读
+  D03   P0    request_handler.c:181-191    sizeof(body)-off 下溢             栈溢出，可被触发
+  D04   P0    request_handler.c:261,187    响应含明文密码                    凭据泄露
+  D05   P0    user_store.c:76-81           strtok 结果未判空                 启动段错误
+  D06   P1    request_handler.c:9,205      路径未 realpath 规范化            未来编码绕过风险
+  D07   P1    config.c:507-521             忽略配置路径入参                  配置不可切换
+  D08   P1    config.c:392-395             JSON 路由 strcmp 写反              JSON 配置失效
+  D09   P1    config.c:273 / request_handler  null handler 职责不清             与 D01 同源
+  D10   P1    epoll_server.c:22,84         last_active[fd] 无上界            越界写全局数组
+  D11   P1    epoll_server.c:62-64         超时扫描关闭待处理 fd             二次 close 误伤
+  D12   P1    epoll_server.c:92-102        ET 下无拆包/粘包状态机            半包 400、pipeline 丢请求
+  D13   P1    epoll_server.c:122           单次 write 不处理部分写           响应截断
+  D14   P1    http_parser.c:159            HTTP/1.1 默认长连接未实现         协议不合规
+  D15   P1    http_parser.c / handler:71   URI 未剥离 query                 带参请求 404
+  D16   P1    master.c:82                 SIGCHLD 忽略且不拉起 worker       容量永久下降
+  D17   P1    master.c:106-113            pause 与标志检查竞态              极偶发挂起
+  D18   P1    log.c:27-40                 多进程轮转竞态                    丢日志/备份覆盖
+  D19   P1    epoll_server.c:144          退出 usleep 3s                    非优雅停机
+  D20   P1    config.c / epoll_server      max_clients 从不生效              无连接上限保护
+  D21   P2    Makefile                     无依赖/无优化/产物入库            构建慢、易脏
+  D22   P2    tests/*.sh                   假测试（echo 预期）               无回归能力
+  D23   P2    user_index.c:23-31           随机 BST 不保证平衡/递归插入      最坏退化
+  D24   P2    chinese_users.c:135-137      memcpy 节点含 next                语义混乱
+  D25   P2    多处                          响应拼装/config 双解析重复        维护成本
+  D26   P2    tests/*.sh                   文件编码混用（GBK/UTF-8）         注释乱码
+  D27   P2    log.c:120                    time() 秒级耗时                   性能数据失真
+  D28   P2    全局                          全局变量与参数传递风格并存        边界模糊
+  D29   P2    master/epoll                 signal() 而非 sigaction()         语义不可靠
+  D30   P2    http_response / handler      HEAD/OPTIONS 无语义、405 前缀误判 协议细节
+
+8.2 P0 详解与修复代码级建议
+
+  D01（核心 API 挂掉）
+    现象：POST /api/chinese_user/search → 500。
+    链路：conf route_5 handler=null → str_to_handler 返回 HANDLER_NULL
+          → config 只过滤 UNKNOWN 不过滤 NULL（config.c:283）
+          → find_matched_route 命中 → auth(public) 通过
+          → switch 无 HANDLER_NULL 分支 → default → HTTP_SERVER_ERR
+    证据：request_handler.c:275-277；config.c:273 注释；tmp_trace 里的 200
+          响应来自更早版本（当时 null 路由被过滤）。
+    修复（推荐）：
+        static void handle_cuser_search(HttpRequest*, user_service_t*,
+                                        HttpResponsePackage*);
+        case HANDLER_NULL:  // 语义：由业务兜底层处理
+            handle_cuser_search(req, svc, out_pkg); return 0;
+      同时把 151-218 的整段逻辑搬进该函数，路由未命中分支删除重复代码。
+    验收：curl 返回 200 + 用户名/手机号；无结果返回 200 + "未查询到匹配用户"。
+
+  D02（大文件越界）
+    现象：访问 blog/img/*.png|jpg|gif 响应异常（内容错/进程崩）。
+    原因：resp_buf[4096]，fread 写满后 rem=0 停止，但 buf_len=hdr+flen。
+    修复 A（最小改动）：在 build_blog_static_response 里判断
+        if (hdr + flen > RESP_BUF) return -1;   // 上层转 500
+    修复 B（正确做法）：响应改为"头 + 文件流"两段式：
+        头 snprintf 到 resp_buf；epoll_server 先 write 头，再循环
+        read(file)/write(sock) 或 sendfile(sock, filefd, &off, len)。
+    验收：curl -o out.png /blog/img/logo.png 且 cmp 原文件一致。
+
+  D03（结果拼接溢出）
+    现状：char body[2048]; off += snprintf(body+off, sizeof(body)-off, ...)
+    最小修复：
+        int n = snprintf(body+off, sizeof(body)-off, ...);
+        if (n < 0 || (size_t)n >= sizeof(body)-off) { off = sizeof(body)-1; break; }
+        off += n;
+    正确修复：结果分页（limit 默认 20）+ 动态缓冲（按 cnt*行宽 估算 + 上限）。
+    验收：构造命中 1000+ 条的查询，ASan 无报错、响应被截断且状态码合理。
+
+  D04（密码泄露）
+    修复：/users/:username 只返回 username/phone（或脱敏 phone）；
+          搜索接口同；CSV 至少存 SHA-256+盐，Basic Auth 校验改成哈希比对。
+    验收：grep 响应无 "Pwd"/密码字段。
+
+  D05（CSV 解析崩溃）
+    修复：每个 strtok 结果判空 continue；字段拷贝用 snprintf；
+          启动时统计"跳过的坏行"并打 WARN 日志。
+
+8.3 缺陷分布观察
+  - 网络层（epoll_server）9 个问题：说明"事件驱动 + 状态机"是该项目最大的
+    技术债，也是最有价值的改进点。
+  - 业务层（request_handler）5 个：集中在"兜底分支"与"字符串拼接"。
+  - 配置层 3 个：两套解析器带来的重复与失配。
+  - 数据层 3 个：十万级数据仍用链表线性扫描。
+  - 工程化 4 个：构建、测试、编码、日志精度。
+
+================================================================================
+第 9 章  改进方向
+================================================================================
+
+9.1 路线图（按投入产出排序）
+
+  阶段一：止血（0.5~1 天，改 5 个文件，不动架构）
+    □ D01 补 HANDLER_NULL 分支或删 route_5（10 行）
+    □ D02 静态文件加 4KB 上限判断（3 行）
+    □ D03 搜索结果拼接饱和处理 + limit（20 行）
+    □ D04 响应去掉密码字段（5 行）
+    □ D05 CSV 解析判空（10 行）
+    验收：make && 手测 6 条 curl 全部符合预期；valgrind 无 invalid read。
+
+  阶段二：协议与并发正确性（3~5 天）
+    □ per-connection 状态机（读缓冲 + Content-Length + pipeline 切分）
+    □ 发送队列 + EPOLLOUT + 部分写处理
+    □ HTTP/1.1 默认 keep-alive、query 剥离、HEAD/OPTIONS
+    □ 连接上限（max_clients 生效）+ fd 上界校验 + 超时用小顶堆
+    □ worker 退出自动拉起（SIGCHLD handler + waitpid WNOHANG）
+    □ 日志按进程分文件或加 flock 轮转
+    验收：ab -k -c 100 -n 50000 无失败；nc 分片发送仍 200；
+          人为 kill -9 一个 worker 后自动补齐。
+
+  阶段三：架构升级（1~2 周，可选）
+    数据层：链表/BST → 哈希表（开放寻址，key=username；phone 另建索引）；
+            启动加载改为 mmap 或二进制序列化，10 万条从秒级降到百毫秒级。
+    并发：epoll + 固定线程池（reactor 主线程 accept，worker 线程处理），
+          或保持 prefork 但把数据放共享内存（mmap MAP_SHARED）避免 COW 冗余。
+    I/O：静态文件 sendfile；响应头预生成；recv 缓冲池。
+    安全：OpenSSL TLS、bcrypt/PBKDF2、Token 鉴权、限流（令牌桶）、
+          realpath 校验、请求体大小分级、输入字符集白名单。
+    工程：CMake、-O2 -Wall -Wextra、ASan/UBSan、CMocka 单测、AFL 模糊测试、
+          GitHub Actions、clang-format、.gitignore。
+    可观测：结构化 JSON 日志、request_id、Prometheus metrics、/healthz。
+
+9.2 具体改造点（按文件给建议）
+
+  epoll_server.c
+    - 新增 struct conn_t { int fd; char buf[MAX_REQ]; size_t len; size_t parsed;
+                           time_t deadline; struct conn_t *next; }；
+    - 用 conn 表替代 last_active 数组；超时用链表扫描或堆。
+    - recv 到 EAGAIN 后循环 parse：while (parsed < len && 完整报文) dispatch;
+      再把剩余字节 memmove 到缓冲头。
+    - 响应：write_all() 循环 + EAGAIN 时注册 EPOLLOUT 并缓存剩余。
+
+  request_handler.c
+    - 拆成 route_dispatch（决策）+ handlers.c（4 个 handler 实现）。
+    - 统一输出：用 http_make_* 构造，杜绝三处手写 "HTTP/1.1 200 OK"。
+    - 路由匹配结果加 "是否允许的方法集合"，把 405 判定并入匹配流程。
+
+  http_parser.c
+    - 拆 parse_request_line / parse_headers / parse_body 三段，支持增量。
+    - 加状态枚举与错误码（区分 400 的具体原因，便于日志）。
+
+  config.c
+    - 用 inih（单文件）替代手写 .conf 解析；或保留但加单元测试。
+    - 删除 400 行重复的 JSON 解析，改 cJSON。
+    - validate_config() 统一校验并打印"哪条路由被丢弃、为什么"。
+
+  user_* 数据层
+    - 合并 user_store/chinese_users 为一个 users.c（同一套结构 + 可选 UTF-8）。
+    - 索引：哈希表（用户名）+ 可选前缀索引（姓名模糊）。
+    - 加 limit/offset、按手机号精确查、结果脱敏。
+    - 写路径：注册/改密/删除接口（当前只有服务层空壳）。
+
+  log.c
+    - 异步日志：worker 写环形队列，独立线程落盘；或直接每进程独立文件。
+    - 耗时用 clock_gettime；增加 request_id 贯穿。
+
+9.3 性能优化预期（数量级估算）
+  - 动态查询：链表 O(n)（10 万 ≈ 数千次比较）→ 哈希 O(1)，响应从 ms 级到 μs 级。
+  - 静态大文件：当前不可用 → sendfile 零拷贝，吞吐取决于磁盘/网卡。
+  - 连接建立：现在每次 accept+epoll_ctl；可加 accept4 + 连接池（意义有限）。
+  - 日志：每请求 1 次 write（同步）→ 异步批量，P99 延迟可降 10~30%。
+  - 超时扫描：O(1024)/100ms → 堆 O(log n)，CPU 占用可忽略但更可扩展。
+
+9.4 安全加固清单
+  □ 传输层 TLS（自签证书起步）
+  □ 密码 bcrypt/PBKDF2 + 随机盐，替换 CSV 明文
+  □ Basic Auth → 短期 Token（HMAC）或 Session Cookie
+  □ 响应体脱敏（不返回密码/完整手机号）
+  □ 路径 realpath + 白名单后缀 + 目录禁止
+  □ 输入校验：URI 长度/字符集、header 数量/长度、body 大小、表单字段长度
+  □ 限流：按 IP 令牌桶（当前搜索接口是 O(n) 全表扫，易被打）
+  □ 权限：区分 admin/user，避免任意登录用户枚举他人资料
+  □ 日志脱敏：不记录 Authorization 头与密码
+
+9.5 工程化清单
+  □ 目录：build/ 分离产物；.gitignore 忽略 *.o、mini_web_server、logs/
+  □ 构建：CMakeLists.txt 或 Makefile 加 -MMD -MP、-O2、`make debug`/`make asan`
+  □ 测试：pytest/bats 起服务 + curl 断言 + 退出码；覆盖 P0 缺陷回归
+  □ 静态分析：clang-tidy、cppcheck；动态：ASan/UBSan/valgrind
+  □ 模糊测试：AFL++ 喂 http_parse（脱网可单测）
+  □ 文档：README（架构图 + 快速开始）、CHANGELOG、API 文档
+
+================================================================================
+第 10 章  二次开发指南
+================================================================================
+
+10.1 环境准备（Windows 开发者）
+  - 代码依赖 epoll/fork/POSIX，Windows 原生无法编译；用 WSL2（Ubuntu 22.04）
+    或虚拟机，把项目放到 Linux 文件系统（/home/xxx），不要放 /mnt/c（性能差）。
+  - 依赖：sudo apt install build-essential gdb valgrind apache2-utils curl netcat
+  - 编译运行：
+      cd ~/mini_web_server_httpv5
+      make clean && make
+      ./mini_web_server conf/server.conf
+  - 必须在该目录启动：conf/data/logs/blog 全是相对路径。
+
+10.2 新增一个接口（以 /api/chinese_user/add 为例）
+  1) include/config.h：在 route_handler_t 增加 HANDLER_CUSER_ADD
+  2) src/config.c：str_to_handler 增加 "cuser_add" 映射；print_config 增加分支
+  3) conf/server.conf：
+       route_6_method=POST
+       route_6_path=/api/chinese_user/add
+       route_6_handler=cuser_add
+       route_6_role=public
+  4) src/request_handler.c：switch 增加 case，解析表单（复用 parse_form），
+     调用 user_service_add_cuser，返回 200/409/400
+  5) 若涉及新响应格式，优先用 http_make_plain_200，不要手拼报文
+  6) tests/ 增加真实 curl 断言脚本；make 后手工验证
+
+10.3 新增一个配置项
+  config.h 加字段 → config.c 两处解析（.conf 与 .json）都要加 → print_config 打印
+  → 使用处读 cfg->xxx。记得在 validate_config 里加范围校验。
+
+10.4 调试手段
+  gdb：
+      gdb --args ./mini_web_server conf/server.conf
+      (gdb) set follow-fork-mode child      # 跟 worker
+      (gdb) set detach-on-fork off          # 同时跟父子
+      (gdb) catch signal SIGSEGV
+  内存：
+      valgrind --leak-check=full --track-fds=yes ./mini_web_server conf/server.conf
+      make 时加 -fsanitize=address,undefined（建议新增 make asan 目标）
+  系统调用：
+      strace -f -e trace=network,read,write,epoll_wait ./mini_web_server conf/server.conf
+  抓包：
+      curl -v；或 nc 手工构造报文（注意 \r\n）
+  压测：
+      ab -n 10000 -c 20 http://127.0.0.1:8080/
+      ab -k -n 10000 -c 20 http://127.0.0.1:8080/hello
+  日志：
+      tail -f logs/access.log logs/system.log
+
+10.5 代码约定（现状，建议沿用）
+  - 函数命名：<模块>_<动作>（master_init / chinese_user_add / http_make_response）。
+  - 返回值：0 成功、-1 失败；静态文件响应额外用 -1/-2/-3 区分 500/403/404。
+  - 结构体内缓冲区一律宏定义长度，拷贝用 strncpy + 手工补 '\0'。
+  - 内部函数一律 static，公共接口在 include/*.h 声明。
+  - 注释用中文说明"为什么"，但在关键决策处标注风险编号（如"风险5"）。
+
+10.6 常见坑
+  - 配置改了没生效：确认改的是 conf/server.conf（.json 不会生效，D08）。
+  - 服务起不来但无报错：检查是否在项目根目录、logs/ 是否可写、8080 是否被占。
+  - 端口占用：SO_REUSEPORT 允许两个进程同时 bind 同一端口！两个实例会同时
+    收流量，排查时先 pkill mini_web_server。
+  - fork 前 printf 有缓冲，子进程 _exit 不 flush；调试输出建议用 stderr 或日志。
+  - 修改 RESP_BUF/MAX_CONN_FD 后，必须同步检查 http_response.c 与
+    epoll_server.c 的边界判断。
+
+================================================================================
+第 11 章  附录
+================================================================================
+
+A. 函数索引（公共接口，按模块）
+  main.c        main
+  master.c      master_create_listen, master_init, master_fork_workers,
+                master_run_loop, master_terminate_workers, master_cleanup
+  epoll_server  worker_epoll_run
+  http_parser   http_parse, http_get_header, base64_decode, parse_basic_auth
+                （头文件内联：hex2c, url_decode）
+  http_response http_make_response, http_make_plain_200, http_make_static_file_resp
+  request_handler route_dispatch
+  config        load_config, print_config
+  log           log_init_all, log_set_level, log_debug, log_info_sys, log_warn,
+                log_error_sys, log_access, log_close_all
+  user_store    user_list_init, user_load_from_csv, user_save_to_csv, user_find,
+                user_add, user_del, user_list_print, user_list_free
+  user_index    user_index_init, user_index_build_shuffle, user_index_find,
+                user_index_print, user_index_free
+  chinese_users chinese_user_list_init, chinese_user_load_from_csv,
+                chinese_user_save_to_csv, chinese_user_add, chinese_user_del,
+                chinese_user_update, chinese_user_search, chinese_user_list_free
+  user_service  user_service_init, user_service_find_user,
+                user_service_search_cuser, user_service_add_cuser,
+                user_service_del_cuser, user_service_update_cuser,
+                user_service_free_cuser_result
+
+B. 状态码与触发条件
+  200  静态页/hello/用户命中/搜索有结果或无结果
+  400  pre_err 解析失败、请求行残缺、方法非法、CL 与 body 不符、表单空
+  401  ROLE_USER 路由且无/错 Basic 凭证
+  403  URI 含 "../"、静态文件无读权限
+  404  无路由、用户不存在、静态文件不存在
+  405  同路径存在其它方法（Allow 头）
+  413  累计读满 max_request_bytes
+  415  搜索接口 Content-Type 非 application/x-www-form-urlencoded
+  500  handler 为 null/unknown、静态路径为目录、fopen 失败（-1 映射）
+
+C. 时限与容量
+  单请求最大字节 4096（收发同值）      请求头最多 64 条
+  路由最多 128 条                      单次 epoll_wait 最多 128 事件
+  连接活跃表 1024 项                   空闲连接回收 10s
+  worker 数 2                          停机等待 3000ms
+  用户数据 99,992 + 100,000 条         单进程用户内存约 23MB
+
+D. 复核清单（第一次接手务必跑一遍）
+  □ make clean && make                      无警告（当前应无 error）
+  □ ./mini_web_server conf/server.conf      启动打印配置 + fork 2 个 worker
+  □ curl -i /hello                          200 + Hello, Web!
+  □ curl -i /                              200 + index.html
+  □ curl -i /users/kongwenai                401
+  □ curl -iu kongwenai:p81272d2c70 /users/kongwenai  200（注意暴露密码，D04）
+  □ curl -i -X POST -d "username=赵安&phone=" /api/chinese_user/search
+                                            ★预期 500（D01），修好后 200
+  □ curl -i /blog/img/logo.png              ★预期异常（D02）
+  □ curl -i /blog/../conf/server.conf       403
+  □ ab -k -n 10000 -c 20 /                 对比 doc/keep_alive_test.log
+  □ valgrind --leak-check=full              关注 invalid read（D02/D03）
+
+================================================================================
+                               文档结束
+================================================================================

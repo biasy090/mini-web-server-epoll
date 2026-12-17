@@ -1,0 +1,157 @@
+========================================================================
+mini_web_server_httpv5  项目现状 · 极简版（3 分钟速读）
+生成时间：2026-11-23    依据：全部源码静态分析 + 配置/日志/测试脚本/压测记录
+详细版见同目录：项目现状_详细版.txt
+========================================================================
+
+【一句话定位】
+Ubuntu 22.04 上从零手写的教学级 HTTP/1.1 服务器：C 语言 + fork 多进程预派生
+（prefork）+ epoll 边缘触发，自研 HTTP 解析/路由/鉴权/静态文件/日志/用户数据层，
+无任何第三方库（仅 pthread）。约 2400 行代码，13 个"Day"迭代而成。
+
+------------------------------------------------------------------------
+一、整体模块（8 层，自底向上）
+------------------------------------------------------------------------
+  层           文件                          职责
+  -----------  ----------------------------  ------------------------------
+  入口         main.c                        参数校验 + 主流程编排
+  进程管理     master.c                      listen socket、fork worker、信号、回收
+  网络 I/O     epoll_server.c                epoll ET 事件循环、连接/超时/收发
+  协议解析     http_parser.c                 HTTP 请求行/头/体、Base64、Basic Auth
+  协议响应     http_response.c               状态码页面、静态文件响应、MIME
+  业务路由     request_handler.c             路由匹配、鉴权、handler 分发、表单查询
+  配置         config.c / conf/*              .conf 与 .json 双格式解析、路由表
+  基础设施     log.c                         访问/系统双日志、分级、按大小滚动
+  数据层       user_store.c                   普通用户链表（无锁）
+               user_index.c                   用户 BST 索引（随机打乱后建树）
+               chinese_users.c                中文用户链表（pthread 读写锁）
+               user_service.c                 服务层门面，屏蔽两种存储差异
+  前端静态     blog/                          index/about/article/search + css/js/img
+
+------------------------------------------------------------------------
+二、完整业务流程（两条主线）
+------------------------------------------------------------------------
+A. 启动（master 进程）
+  1 main 校验 argc==2 → 2 master_init：
+    load_config → 日志初始化 → 加载 users.csv(约10万) → 建 BST →
+    加载 chinese_users.csv(约10万) → 绑定 user_service → 创建监听 socket →
+    安装 SIGINT/SIGTERM → 3 master_fork_workers：每个子进程进 epoll 循环，
+    子进程通过 fork 写时复制持有全量数据副本 → 4 父进程 pause() 等信号 →
+    5 收到信号 kill(SIGTERM) 全部 worker + waitpid 回收 → 6 master_cleanup 释放
+
+B. 单次请求（worker 进程）
+  1 epoll_wait 就绪 → listen_fd 则 accept 循环（非阻塞 + ET + EPOLLEXCLUSIVE）
+  2 客户端 fd 可读：read 循环收包到 recv_buf（上限 max_request_bytes=4096）
+  3 超限→413；http_parse 失败→400
+  4 route_dispatch：
+     pre_err? → 错误页
+     URI 含 "../" → 403
+     路由表先静态后动态匹配（GET /、/hello、/search、/users/:username、POST /api/...）
+       命中 → Basic 鉴权（ROLE_USER）→ 401 或 switch(handler) 执行
+       未命中 → 同路径有其它方法则 405（带 Allow）→ 否则 /blog/* 走静态文件
+                → POST /api/chinese_user/search 走中文用户查询 → 其余 404
+  5 worker 把 pkg.resp_buf 一次性 write 给客户端
+  6 log_access 记录 pid/fd/ip/method/uri/status/耗时/conn
+  7 keep_alive==0 则 epoll_del_fd 关闭，否则刷新 last_active 等下一个请求
+  8 每轮 epoll_wait（100ms）顺带扫描 last_active 回收超时长连接
+
+------------------------------------------------------------------------
+三、核心技术栈
+------------------------------------------------------------------------
+  语言/标准   C99（-Wall -g，无 -O2），POSIX/Linux 专用
+  并发模型    prefork 多进程（worker_processes=2）+ EPOLLEXCLUSIVE + SO_REUSEPORT
+  I/O 模型    epoll 边缘触发(EPOLLET)、非阻塞 socket、单线程事件循环
+  协议        HTTP/1.1 子集（GET/POST 为主）、Basic Auth、Keep-Alive、MIME
+  数据结构    单链表、二叉搜索树（BST）、数组、固定大小缓冲区
+  同步        pthread_rwlock（仅中文用户链表；当前单线程 worker 实际无竞争）
+  存储        CSV 文件（启动全量载入内存，无数据库）
+  配置        自研 key=value 解析器 + 手写 JSON 解析器（JSON 路由功能已损坏）
+  日志        write() 直写文件，双通道 + 按 1MB 滚动
+  构建/调试   Makefile + gcc + gdb + valgrind；测试 curl/nc/ab，脚本 tests/*.sh
+
+------------------------------------------------------------------------
+四、关键数据结构（6 个必记）
+------------------------------------------------------------------------
+  MasterCtx(master.h)         主进程总上下文：listen_fd/cfg/三类数据容器/pid 数组
+  server_config_t(config.h)   全局配置：端口、进程数、超时、路径、路由表
+  HttpRequest(http_parser.h)  解析结果：method/uri/headers[64]/body[4096]/keep_alive
+  HttpResponsePackage         响应包：status + resp_buf[4096] + buf_len + keep_alive
+  user_t / user_index_t       普通用户节点(88B)与 BST 索引节点(24B)
+  chinese_user_t / _list_t    中文用户节点(120B) + 链表头 + pthread_rwlock
+
+------------------------------------------------------------------------
+五、实测性能（doc/keep_alive_test.log，2 worker，ab -n 10000 -c 20，GET /）
+------------------------------------------------------------------------
+  短连接：33857 req/s，0 失败，总耗时 0.295s
+  长连接：50149 req/s（+48%），0 失败，总耗时 0.199s
+  说明：纯静态小页面，未覆盖动态查询与静态大文件（后者当前会越界，见问题 2）
+
+------------------------------------------------------------------------
+六、最该知道的 10 个问题（按严重度）
+------------------------------------------------------------------------
+ P0 1  POST /api/chinese_user/search 当前必然返回 500：配置里 route_5 的
+       handler=null 被保留进路由表，命中后落到 switch 的 default 分支；
+       而真正的查询逻辑写在"无匹配路由"的兜底分支里，已成死代码。
+ P0 2  静态大文件越界：http_response.c 静态响应缓冲区仅 4096B，但
+       buf_len 直接取 hdr+文件大小；blog/img/*.png|jpg|gif 均 100KB+，
+       write() 会越界读内存 / 响应截断（MIME 正常，内容必坏）。
+ P0 3  中文用户搜索结果拼接用 sizeof(body)-off，off 超过 2048 后
+       size_t 下溢 → 栈缓冲区溢出；模糊搜"赵"等大结果集可触发。
+ P0 4  凭据泄露：/users/:username 鉴权通过后返回目标用户明文密码；
+       搜索接口逐条返回密码;CSV 明文存密码;Basic Auth 走明文 HTTP。
+ P0 5  users.csv 某行列数不足时 strtok 返回 NULL 直接 strncpy → 启动段错误。
+ P1 6  load_config 忽略传入路径，永远读 conf/server.conf；server.json
+       的路由解析 strcmp 写反，字段错位，JSON 配置实际不可用。
+ P1 7  last_active[fd] 无上界检查（MAX_CONN_FD=1024）；超时扫描会关闭
+       本轮 events 中尚未处理的 fd → 二次 close，可能误关新连接。
+ P1 8  ET 模式下不处理拆包/粘包，不按 Content-Length 等 body 收满；
+       write 不处理部分写；慢客户端会阻塞整个 worker。
+ P1 9  HTTP/1.1 默认长连接未实现（必须显式 Connection: keep-alive）；
+       URI 未剥离查询串，/hello?x=1 直接 404。
+ P1 10 SIGCHLD=SIG_IGN 且无 worker 拉起；max_clients 解析后从未生效；
+       日志轮转在多进程下存在 rename 竞态。
+
+------------------------------------------------------------------------
+七、改进方向（三阶段，建议按此顺序）
+------------------------------------------------------------------------
+  阶段一·修正确性（1~2 天，先让它"不崩不骗"）
+    - 删掉 route_5 的 null handler（或补 HANDLER_NULL 分支走查询）；
+    - 静态响应改为动态缓冲/sendfile，加文件大小上限与 413/500 分支；
+    - 搜索拼接改用 snprintf 返回值饱和判断，或动态扩容；
+    - 响应体去掉密码字段，CSV 改存哈希，Basic Auth 换 Token；
+    - CSV 解析加 NULL 检查。
+
+  阶段二·补协议与并发正确性（3~5 天）
+    - 每连接状态机：读缓冲 + Content-Length 收满 + 粘包切分（支持 pipeline）；
+    - 非阻塞写 + EPOLLOUT + 发送队列；HTTP/1.1 默认 keep-alive；
+    - 剥离 query string、实现 HEAD/OPTIONS、完善 405/415；
+    - 连接上限、fd 上界校验、超时扫描改为小顶堆或时间轮；
+    - worker 异常退出自动重启；配置路径真正生效，JSON 解析换 cJSON 或删除。
+
+  阶段三·工程化与演进（1~2 周）
+    - 数据层：链表/BST → 哈希表（uthash 或自研开放寻址），O(1) 查询；
+    - 架构：epoll + 线程池（或 reactor+worker 线程），共享只读数据；
+    - 工程：CMake、-O2 -DNDEBUG、头文件依赖、单元测试（CMocka）、
+      ASan/UBSan、AFL 模糊测试、CI；
+    - 可观测：结构化日志、请求 ID、耗时用 clock_gettime 毫秒级、Prometheus 指标；
+    - 安全：TLS(OpenSSL)、密码 PBKDF2/bcrypt、限流、realpath 规范化路径。
+
+------------------------------------------------------------------------
+八、现状评分（10 分制，主观参考）
+------------------------------------------------------------------------
+  功能完整度 7 | 性能 7 | 代码可读性 6 | 健壮性 4 | 安全 2 | 工程化 3
+  结论：作为"理解 HTTP 服务器原理"的教学项目完成度较高，模块划分清晰；
+        作为可交付服务端，存在 5 个必须修的正确性/安全缺陷，测试脚本
+        大半是"打印预期结果"的假测试，回归能力接近于零。
+
+------------------------------------------------------------------------
+九、给接手者的第一步（Ubuntu/WSL2 上执行）
+------------------------------------------------------------------------
+  cd mini_web_server_httpv5
+  make clean && make                      # 当前 .o 与二进制已入库，可先 make clean
+  ./mini_web_server conf/server.conf      # 必须在该目录启动（大量相对路径）
+  curl -i http://127.0.0.1:8080/hello
+  curl -i -X POST -d "username=赵安&phone=" http://127.0.0.1:8080/api/chinese_user/search
+  curl -i http://127.0.0.1:8080/blog/img/logo.png   # 预期触发问题 2
+  注意：Windows 原生无法编译（epoll/fork/POSIX），必须 WSL2 或 Linux 虚拟机。
+========================================================================

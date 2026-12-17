@@ -1,0 +1,131 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>中文用户查询</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            font-family: "Microsoft YaHei", sans-serif;
+            background-color: #f5f7fa;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .container {
+            width: 600px;
+            background: #fff;
+            padding: 40px;
+            border-radius: 8px;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.1);
+        }
+        h2 {
+            text-align: center;
+            margin-bottom: 30px;
+            color: #303133;
+        }
+        .form-item {
+            margin-bottom: 20px;
+        }
+        label {
+            display: block;
+            margin-bottom: 8px;
+            font-size: 18px;
+            color: #606266;
+        }
+        input {
+            width: 100%;
+            height: 40px;
+            padding: 0 15px;
+            border: 1px solid #dcdfe6;
+            border-radius: 4px;
+            font-size: 18px;
+            outline: none;
+            transition: border-color 0.3s;
+        }
+        input:focus {
+            border-color: #409eff;
+        }
+        .submit-btn {
+            width: 100%;
+            height: 45px;
+            background-color: #409eff;
+            color: #fff;
+            border: none;
+            border-radius: 4px;
+            font-size: 18px;
+            cursor: pointer;
+            margin-bottom: 25px;
+            transition: background-color 0.3s;
+        }
+        .submit-btn:hover {
+            background-color: #66b1ff;
+        }
+        .result-box {
+            width: 100%;
+            min-height: 120px;
+            padding: 15px;
+            border: 1px solid #dcdfe6;
+            border-radius: 4px;
+            font-size: 18px;
+            line-height: 1.8;
+            background-color: #fafafa;
+            white-space: pre-wrap;
+            color: #303133;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>用户信息查询系统</h2>
+        <div class="form-item">
+            <label>用户名（支持模糊查询）</label>
+            <input type="text" id="username" placeholder="请输入用户名关键词">
+        </div>
+        <div class="form-item">
+            <label>手机号（精确查询）</label>
+            <input type="text" id="phone" placeholder="请输入完整手机号">
+        </div>
+        <button class="submit-btn" onclick="doSearch()">提交查询</button>
+        <div class="result-box" id="result">查询结果将显示在这里</div>
+    </div>
+
+    <script>
+        function doSearch() {
+            const username = document.getElementById('username').value;
+            const phone = document.getElementById('phone').value;
+            const resultBox = document.getElementById('result');
+
+            if (!username && !phone) {
+                resultBox.textContent = '请至少输入一个查询条件';
+                return;
+            }
+
+            const formData = new URLSearchParams();
+            formData.append('username', username);
+            formData.append('phone', phone);
+
+            fetch('/api/chinese_user/search', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded'
+                },
+                body: formData.toString()
+            })
+            .then(response => response.text())
+            .then(data => {
+                resultBox.textContent = data;
+            })
+            .catch(err => {
+                resultBox.textContent = '查询请求失败：' + err.message;
+            });
+        }
+    </script>
+</body>
+</html>
